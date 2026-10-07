@@ -1684,37 +1684,30 @@ inline void extendManagerOEM(
         }
     }
 
-    // OTP provisioning status
-    nlohmann::json& otpProvisioned = oemNvidia["OTPProvisioned"];
+    // OTP provisioning status; omitted unless the status file reports 0 or 1.
     std::string otpPath(BMCWEB_OTP_PROVISIONING_STATUS_FILE_PATH);
     std::ifstream otpStatusFile(otpPath.c_str());
     if (otpStatusFile.good())
     {
         std::string statusLine;
-        if (getline(otpStatusFile, statusLine))
+        if (!getline(otpStatusFile, statusLine))
         {
-            if (statusLine != "0" && statusLine != "1")
-            {
-                BMCWEB_LOG_ERROR("Invalid OTP provisioning status - {}",
-                                 statusLine);
-            }
-            otpProvisioned = (statusLine == "1");
+            BMCWEB_LOG_ERROR("Failed to read OTP provisioning status");
+        }
+        else if (statusLine == "0" || statusLine == "1")
+        {
+            oemNvidia["OTPProvisioned"] = (statusLine == "1");
         }
         else
         {
-            BMCWEB_LOG_ERROR("Failed to read OTP provisioning status");
-            otpProvisioned = false;
+            BMCWEB_LOG_ERROR("Invalid OTP provisioning status - {}",
+                             statusLine);
         }
     }
     else
     {
-        bool expectedAbsent = false;
-        if constexpr (BMCWEB_NVIDIA_IGX_EROTLESS)
-        {
-            std::error_code ec;
-            expectedAbsent = !std::filesystem::exists(otpPath, ec) && !ec;
-        }
-        if (expectedAbsent)
+        std::error_code ec;
+        if (!std::filesystem::exists(otpPath, ec) && !ec)
         {
             BMCWEB_LOG_WARNING("OTP provisioning status file is absent");
         }
@@ -1722,7 +1715,6 @@ inline void extendManagerOEM(
         {
             BMCWEB_LOG_ERROR("Failed to open OTP provisioning status file");
         }
-        otpProvisioned = false;
     }
     getFencingPrivilege(asyncResp);
 
