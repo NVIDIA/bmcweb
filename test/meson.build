@@ -86,6 +86,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/security_policy_test.cpp',
     'redfish-core/lib/sensors_test.cpp',
     'redfish-core/lib/service_root_test.cpp',
+    'redfish-core/lib/shmem_utils_test.cpp',
     'redfish-core/lib/system_test.cpp',
     'redfish-core/lib/systems_logservices_postcode.cpp',
     'redfish-core/lib/thermal_subsystem_test.cpp',
