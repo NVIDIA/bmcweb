@@ -372,8 +372,10 @@ class HTTP2Connection :
         auto it = streams.find(streamId);
         if (it == streams.end())
         {
-            close();
-            return -1;
+            // The peer already reset or closed this stream.
+            BMCWEB_LOG_DEBUG("Dropping response for closed stream {}",
+                             streamId);
+            return 0;
         }
         Http2StreamData& stream = it->second;
         Response& res = stream.res;

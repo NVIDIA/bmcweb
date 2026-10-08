@@ -1034,6 +1034,59 @@ TEST(PLDMUpdateCtx, DoesNotStartUpdateAfterRequestFailure)
     EXPECT_FALSE(redfish::fwUpdateInProgress);
 }
 
+TEST(UpdateCtxDestroy, ResponseCallbacksDoNotKeepContextAlive)
+{
+    auto ctx = makeCtx();
+    std::weak_ptr<UpdateCtx> weak = ctx;
+    std::function<void()> ready = ctx->responseReadyCallback();
+    std::function<void()> fail = ctx->failResponseCallback();
+
+    ctx.reset();
+
+    EXPECT_TRUE(weak.expired());
+    ready();
+    fail();
+}
+
+TEST(UpdateCtxDestroy, PldmIgnoresEofBeforeUploadComplete)
+{
+    auto ctx = makeCtx();
+    std::error_code ec;
+    crow::Request req("", ec);
+    task::Payload payload(req);
+    boost::asio::local::stream_protocol::socket socket(getIoContext());
+    auto pldm = std::make_shared<PLDMUpdateCtx>(
+        std::make_shared<bmcweb::AsyncResp>(), std::move(payload),
+        std::move(socket), "xyz", false,
+        std::vector<sdbusplus::message::object_path>{}, FirmwarePackageInfo{},
+        false, []() {}, []() {}, nullptr, ctx->uploadComplete);
+    redfish::fwUpdateInProgress = false;
+
+    // Upload dropped mid-file.
+    ctx.reset();
+    pldm->gotBytes(boost::asio::error::eof, 0);
+
+    EXPECT_FALSE(redfish::fwUpdateInProgress);
+}
+
+TEST(UpdateCtxDestroy, UploadCompleteOnlyAfterWholeFile)
+{
+    auto ctx = makeCtx();
+    ctx->parseComplete = true;
+    ctx->state = UpdateCtx::State::UPDATE_COMPLETE_ERROR;
+    *ctx->uploadComplete = true;
+    ctx->closeSendSocketIfReady();
+    EXPECT_FALSE(*ctx->uploadComplete);
+    EXPECT_FALSE(ctx->fileSendSocket.is_open());
+
+    auto ok = makeCtx();
+    ok->parseComplete = true;
+    ok->state = UpdateCtx::State::UPDATE_COMPLETE;
+    ok->closeSendSocketIfReady();
+    EXPECT_TRUE(*ok->uploadComplete);
+    EXPECT_FALSE(ok->fileSendSocket.is_open());
+}
+
 TEST(PutBytesToHttpClient, BuffersBeforeFileDataState)
 {
     auto ctx = makeCtx();
@@ -2279,6 +2332,99 @@ TEST(SatControllerGetComplete, NoSatelliteConfiguredNamesTheSatelliteItself)
               "Base.1.19.ResourceNotFound");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0], "Chassis");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][1], target);
+}
+
+TEST(OnHttpClientDataSendComplete, CompleteUploadLivesUntilSatelliteReply)
+{
+    for (auto status : {boost::beast::http::status::accepted,
+                        boost::beast::http::status::bad_request,
+                        boost::beast::http::status::bad_gateway})
+    {
+        auto ctx = makeCtx();
+        auto callback = ctx->satelliteResponseCallback(
+            std::string(BMCWEB_REDFISH_AGGREGATION_PREFIX),
+            boost::urls::url("https://192.168.1.1"));
+        std::weak_ptr<UpdateCtx> weak = ctx;
+        size_t completionCount = 0;
+        std::string expectedLocation;
+        if (status != boost::beast::http::status::bad_gateway)
+        {
+            expectedLocation =
+                std::format("/redfish/v1/TaskService/TaskMonitors/{}_42",
+                            BMCWEB_REDFISH_AGGREGATION_PREFIX);
+        }
+        ctx->asyncResp->res.setCompleteRequestHandler([&](crow::Response& res) {
+            completionCount++;
+            EXPECT_EQ(res.result(), status);
+            EXPECT_EQ(res.getHeaderValue("Location"), expectedLocation);
+        });
+        ctx->state = UpdateCtx::State::UPDATE_COMPLETE;
+        // Parsing can finish while the last socket write is still pending.
+        ctx->socketInUse = true;
+        ctx->onParseComplete(ctx);
+        EXPECT_FALSE(ctx->keepAliveUntilSatelliteReply);
+        ctx->afterWritePartialData(ctx, {}, 0);
+        ctx.reset();
+
+        EXPECT_FALSE(weak.expired());
+        EXPECT_EQ(completionCount, 0U);
+        crow::Response res;
+        res.result(status);
+        if (status != boost::beast::http::status::bad_gateway)
+        {
+            res.addHeader(boost::beast::http::field::location,
+                          "/redfish/v1/TaskService/TaskMonitors/42");
+        }
+        callback(false, 0, res);
+
+        EXPECT_EQ(completionCount, 1U);
+        EXPECT_TRUE(weak.expired());
+    }
+}
+
+TEST(OnHttpClientDataSendComplete, AbortedUploadDoesNotRetainContext)
+{
+    auto ctx = makeCtx();
+    auto callback = ctx->satelliteResponseCallback(
+        "satellite", boost::urls::url("https://192.168.1.1"));
+    std::weak_ptr<UpdateCtx> weak = ctx;
+    ctx->state = UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA;
+    ctx.reset();
+
+    EXPECT_TRUE(weak.expired());
+    crow::Response res;
+    res.result(boost::beast::http::status::bad_gateway);
+    callback(false, 0, res);
+}
+
+TEST(OnHttpClientDataSendComplete, ExtraPartErrorSurvivesLateSatelliteReply)
+{
+    // Cover a reply both before and after parse completion releases asyncResp.
+    for (bool finishParsing : {false, true})
+    {
+        auto ctx = makeCtx();
+        auto callback = ctx->satelliteResponseCallback(
+            "satellite", boost::urls::url("https://192.168.1.1"));
+        auto asyncResp = ctx->asyncResp;
+        ctx->state = UpdateCtx::State::UPDATE_COMPLETE;
+        ctx->onHeadersComplete(ctx, makePartFields("ExtraPart"), 0);
+        auto expectedError = asyncResp->res.jsonValue;
+        if (finishParsing)
+        {
+            ctx->onParseComplete(ctx);
+            EXPECT_FALSE(ctx->asyncResp);
+        }
+
+        crow::Response res;
+        res.result(boost::beast::http::status::bad_gateway);
+        res.addHeader(boost::beast::http::field::location, "/late-task");
+        callback(false, 0, res);
+
+        EXPECT_EQ(asyncResp->res.resultInt(), 400);
+        EXPECT_EQ(asyncResp->res.jsonValue, expectedError);
+        EXPECT_TRUE(asyncResp->res.getHeaderValue("Location").empty());
+        EXPECT_FALSE(ctx->keepAliveUntilSatelliteReply);
+    }
 }
 
 TEST(OnHttpClientDataSendComplete, UnreachableSatelliteNamesTheHost)
