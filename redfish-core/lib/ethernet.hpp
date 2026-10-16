@@ -769,6 +769,34 @@ inline void updateIPv4DefaultGateway(
 }
 
 /**
+ * @brief Translates a failed IP create D-Bus call into a Redfish error
+ */
+inline void handleCreateIpError(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const sdbusplus::message_t& msg, std::string_view propertyName,
+    const std::string& address, uint8_t prefixLength)
+{
+    const sd_bus_error* dbusError = msg.get_error();
+    if (dbusError != nullptr)
+    {
+        std::string_view name = dbusError->name;
+        if (name == "xyz.openbmc_project.Common.Error.NotAllowed")
+        {
+            messages::propertyNotWritable(asyncResp->res, propertyName);
+            return;
+        }
+        if (name == "xyz.openbmc_project.Common.Error.InvalidArgument")
+        {
+            messages::propertyValueFormatError(
+                asyncResp->res, address + "/" + std::to_string(prefixLength),
+                propertyName);
+            return;
+        }
+    }
+    messages::internalError(asyncResp->res);
+}
+
+/**
  * @brief Deletes given static IP address for the interface
  *
  * @param[in] ifaceId     Id of interface whose IP should be deleted
@@ -821,21 +849,12 @@ inline void createIPv4(const std::string& ifaceId, uint8_t prefixLength,
                        const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
     auto createIpHandler =
-        [asyncResp, ifaceId, gateway](const boost::system::error_code& ec,
-                                      const sdbusplus::message_t& msg) {
+        [asyncResp, address, prefixLength](const boost::system::error_code& ec,
+                                           const sdbusplus::message_t& msg) {
             if (ec)
             {
-                const sd_bus_error* dbusError = msg.get_error();
-                if (dbusError != nullptr &&
-                    std::string_view(
-                        "xyz.openbmc_project.Common.Error.NotAllowed") ==
-                        dbusError->name)
-                {
-                    messages::propertyNotWritable(asyncResp->res,
-                                                  "IPv4StaticAddresses");
-                    return;
-                }
-                messages::internalError(asyncResp->res);
+                handleCreateIpError(asyncResp, msg, "IPv4StaticAddresses",
+                                    address, prefixLength);
             }
         };
 
@@ -848,20 +867,18 @@ inline void createIPv4(const std::string& ifaceId, uint8_t prefixLength,
 }
 
 /**
- * @brief Deletes the IP entry for this interface and creates a replacement
- * static entry
+ * @brief Replaces an existing static IP entry for this interface
  *
- * @param[in] ifaceId        Id of interface upon which to create the IPv6 entry
+ * @param[in] ifaceId        Id of interface upon which to replace the entry
  * @param[in] id             The unique hash entry identifying the DBus entry
  * @param[in] prefixLength   Prefix syntax for the subnet mask
  * @param[in] address        Address to assign to this interface
- * @param[in] numStaticAddrs Count of IPv4 static addresses
+ * @param[in] gateway        Gateway address of this interface
  * @param[io] asyncResp      Response object that will be returned to client
  *
  * @return None
  */
-
-inline void deleteAndCreateIPAddress(
+inline void replaceIPAddress(
     IpVersion version, const std::string& ifaceId, const std::string& id,
     uint8_t prefixLength, const std::string& address,
     const std::string& gateway,
@@ -870,53 +887,23 @@ inline void deleteAndCreateIPAddress(
     std::string_view propertyName =
         version == IpVersion::IpV4 ? "IPv4StaticAddresses"
                                    : "IPv6StaticAddresses";
+    std::string protocol = "xyz.openbmc_project.Network.IP.Protocol.";
+    protocol += version == IpVersion::IpV4 ? "IPv4" : "IPv6";
     dbus::utility::async_method_call(
-        // ast-grep-ignore: long-lambda
-        [asyncResp, version, ifaceId, address, prefixLength, gateway,
-         propertyName](const boost::system::error_code& ec,
+        [asyncResp, propertyName, address,
+         prefixLength](const boost::system::error_code& ec,
                        const sdbusplus::message_t& msg) {
             if (ec)
             {
-                const sd_bus_error* dbusError = msg.get_error();
-                if (dbusError != nullptr &&
-                    std::string_view(
-                        "xyz.openbmc_project.Common.Error.NotAllowed") ==
-                        dbusError->name)
-                {
-                    messages::propertyNotWritable(asyncResp->res, propertyName);
-                    return;
-                }
-                messages::internalError(asyncResp->res);
-                return;
+                handleCreateIpError(asyncResp, msg, propertyName, address,
+                                    prefixLength);
             }
-            std::string protocol = "xyz.openbmc_project.Network.IP.Protocol.";
-            protocol += version == IpVersion::IpV4 ? "IPv4" : "IPv6";
-            dbus::utility::async_method_call(
-                [asyncResp, propertyName](const boost::system::error_code& ec2,
-                                          const sdbusplus::message_t& msg2) {
-                    if (ec2)
-                    {
-                        const sd_bus_error* dbusError = msg2.get_error();
-                        if (dbusError != nullptr &&
-                            std::string_view(
-                                "xyz.openbmc_project.Common.Error.NotAllowed") ==
-                                dbusError->name)
-                        {
-                            messages::propertyNotWritable(asyncResp->res,
-                                                          propertyName);
-                            return;
-                        }
-                        messages::internalError(asyncResp->res);
-                    }
-                },
-                "xyz.openbmc_project.Network",
-                "/xyz/openbmc_project/network/" + ifaceId,
-                "xyz.openbmc_project.Network.IP.Create", "IP", protocol,
-                address, prefixLength, gateway);
         },
         "xyz.openbmc_project.Network",
-        "/xyz/openbmc_project/network/" + ifaceId + id,
-        "xyz.openbmc_project.Object.Delete", "Delete");
+        "/xyz/openbmc_project/network/" + ifaceId,
+        "xyz.openbmc_project.Network.IP.Create", "ReplaceIP",
+        sdbusplus::object_path("/xyz/openbmc_project/network/" + ifaceId + id),
+        protocol, address, prefixLength, gateway);
 }
 
 inline bool extractIPv6DefaultGatewayData(
@@ -1887,16 +1874,15 @@ inline void handleIPv4StaticPatch(
             break;
             case AddrChange::Update:
             {
-                // Update is a delete then a recreate
                 // Only need to update if there is an existing ip at this index
                 if (!address.existingDbusId.empty())
                 {
-                    BMCWEB_LOG_ERROR("Deleting id {} on interface {}",
+                    BMCWEB_LOG_ERROR("Replacing id {} on interface {}",
                                      address.existingDbusId, ifaceId);
-                    deleteAndCreateIPAddress(
-                        IpVersion::IpV4, ifaceId, address.existingDbusId,
-                        address.prefixLength, address.address, address.gateway,
-                        asyncResp);
+                    replaceIPAddress(IpVersion::IpV4, ifaceId,
+                                     address.existingDbusId,
+                                     address.prefixLength, address.address,
+                                     address.gateway, asyncResp);
                 }
                 else
                 {
@@ -1998,9 +1984,8 @@ inline void handleIPv6StaticAddressesPatch(
 
             if (nicIpEntry != ipv6Data.end())
             {
-                deleteAndCreateIPAddress(IpVersion::IpV6, ifaceId,
-                                         nicIpEntry->id, *prefixLength,
-                                         *address, "", asyncResp);
+                replaceIPAddress(IpVersion::IpV6, ifaceId, nicIpEntry->id,
+                                 *prefixLength, *address, "", asyncResp);
                 nicIpEntry =
                     getNextStaticIpEntry(++nicIpEntry, ipv6Data.cend());
             }
