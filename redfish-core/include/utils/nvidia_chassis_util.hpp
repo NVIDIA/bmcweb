@@ -46,11 +46,16 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdint>
 #include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -3348,6 +3353,30 @@ inline void insertSorted(nlohmann::json& arr, const nlohmann::json& element,
             return left[sortField] < right[sortField];
         });
     arr.insert(it, element);
+}
+
+// Function to insert an element in sorted order based on a key kept outside
+// the element, for arrays whose elements are renumbered after each insert.
+// keys must stay parallel to arr; non-numeric ids sort last. The D-Bus path
+// makes equal ids deterministic regardless of reply order.
+using AssemblySortKey = std::pair<uint64_t, std::string>;
+
+inline void insertSortedById(nlohmann::json& arr,
+                             std::vector<AssemblySortKey>& keys,
+                             const std::string& id, const std::string& objPath,
+                             const nlohmann::json& element)
+{
+    uint64_t numericId = std::numeric_limits<uint64_t>::max();
+    std::string_view idView(id);
+    auto [end, ec] = std::from_chars(idView.begin(), idView.end(), numericId);
+    if (ec != std::errc{} || end != idView.end())
+    {
+        numericId = std::numeric_limits<uint64_t>::max();
+    }
+    AssemblySortKey key{numericId, objPath};
+    auto it = std::upper_bound(keys.begin(), keys.end(), key);
+    arr.insert(arr.begin() + std::distance(keys.begin(), it), element);
+    keys.insert(it, key);
 }
 
 template <typename Handler>

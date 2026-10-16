@@ -39,6 +39,77 @@ namespace redfish::nvidia_chassis_utils
 namespace
 {
 
+void insertAssemblyAndRenumber(
+    nlohmann::json& assemblies, std::vector<AssemblySortKey>& keys,
+    const std::string& id, const std::string& objPath)
+{
+    nlohmann::json assembly = {{"PayloadPath", objPath}, {"MemberId", id}};
+    insertSortedById(assemblies, keys, id, objPath, assembly);
+    for (std::size_t index = 0; index < assemblies.size(); ++index)
+    {
+        assemblies[index]["MemberId"] = std::to_string(index);
+    }
+}
+
+TEST(AssemblySortById, ReversedRepliesStayOrderedAfterRenumbering)
+{
+    nlohmann::json assemblies = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    insertAssemblyAndRenumber(assemblies, keys, "2", "/Assembly2");
+    insertAssemblyAndRenumber(assemblies, keys, "1", "/Assembly1");
+    insertAssemblyAndRenumber(assemblies, keys, "0", "/Assembly0");
+
+    ASSERT_EQ(assemblies.size(), 3);
+    EXPECT_EQ(assemblies[0]["PayloadPath"], "/Assembly0");
+    EXPECT_EQ(assemblies[1]["PayloadPath"], "/Assembly1");
+    EXPECT_EQ(assemblies[2]["PayloadPath"], "/Assembly2");
+    EXPECT_EQ(assemblies[0]["MemberId"], "0");
+    EXPECT_EQ(assemblies[1]["MemberId"], "1");
+    EXPECT_EQ(assemblies[2]["MemberId"], "2");
+}
+
+TEST(AssemblySortById, NumericKeysSortPayloadsRatherThanMemberIds)
+{
+    nlohmann::json assemblies = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    insertAssemblyAndRenumber(assemblies, keys, "7", "/Assembly7");
+    insertAssemblyAndRenumber(assemblies, keys, "2", "/Assembly2");
+    insertAssemblyAndRenumber(assemblies, keys, "10", "/Assembly10");
+
+    ASSERT_EQ(assemblies.size(), 3);
+    EXPECT_EQ(assemblies[0]["PayloadPath"], "/Assembly2");
+    EXPECT_EQ(assemblies[1]["PayloadPath"], "/Assembly7");
+    EXPECT_EQ(assemblies[2]["PayloadPath"], "/Assembly10");
+}
+
+TEST(AssemblySortById, InvalidIdsSortLastByObjectPath)
+{
+    nlohmann::json assemblies = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    insertAssemblyAndRenumber(assemblies, keys, "", "/path/z");
+    insertAssemblyAndRenumber(assemblies, keys, "junk", "/path/a");
+    insertAssemblyAndRenumber(assemblies, keys, "12x", "/path/m");
+    insertAssemblyAndRenumber(assemblies, keys, "3", "/path/n");
+
+    ASSERT_EQ(assemblies.size(), 4);
+    EXPECT_EQ(assemblies[0]["PayloadPath"], "/path/n");
+    EXPECT_EQ(assemblies[1]["PayloadPath"], "/path/a");
+    EXPECT_EQ(assemblies[2]["PayloadPath"], "/path/m");
+    EXPECT_EQ(assemblies[3]["PayloadPath"], "/path/z");
+}
+
+TEST(AssemblySortById, RepeatedIdsUseObjectPathToBreakTies)
+{
+    nlohmann::json assemblies = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    insertAssemblyAndRenumber(assemblies, keys, "0", "/path/Product0");
+    insertAssemblyAndRenumber(assemblies, keys, "0", "/path/Board0");
+
+    ASSERT_EQ(assemblies.size(), 2);
+    EXPECT_EQ(assemblies[0]["PayloadPath"], "/path/Board0");
+    EXPECT_EQ(assemblies[1]["PayloadPath"], "/path/Product0");
+}
+
 constexpr const char* hostNetworkAccessPath =
     "/xyz/openbmc_project/control/host0/HostManagementNetworkAccess";
 

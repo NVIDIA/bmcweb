@@ -33,6 +33,8 @@
 namespace redfish
 {
 
+using AssemblySortKeys = std::vector<nvidia_chassis_utils::AssemblySortKey>;
+
 /**
  * @brief Get all assembly info by requesting data
  * from the given D-Bus object.
@@ -41,11 +43,14 @@ namespace redfish
  * @param[in]       service     D-Bus service to query.
  * @param[in]       objPath     D-Bus object to query.
  * @param[in]       chassisId   Chassis that contains the assembly.
+ * @param[in]       sortKeys    D-Bus ids of the Assemblies elements, in array
+ *                              order; shared by the whole response.
  */
 inline void updateAssemblies(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& service, const std::string& objPath,
-    const std::string& chassisId)
+    const std::string& chassisId,
+    const std::shared_ptr<AssemblySortKeys>& sortKeys)
 {
     BMCWEB_LOG_DEBUG("Get Assemblies Data");
     // Get Assembly ID
@@ -73,9 +78,9 @@ inline void updateAssemblies(
     // Get interface properties
     dbus::utility::getAllProperties(
         service, objPath, "",
-        [asyncResp{asyncResp}, chassisId, memberId,
-         objPath](const boost::system::error_code& ec,
-                  const dbus::utility::DBusPropertiesMap& propertiesList) {
+        [asyncResp{asyncResp}, chassisId, memberId, objPath,
+         sortKeys](const boost::system::error_code& ec,
+                   const dbus::utility::DBusPropertiesMap& propertiesList) {
             if (ec)
             {
                 BMCWEB_LOG_DEBUG("DBUS response error for assembly properties");
@@ -203,10 +208,11 @@ inline void updateAssemblies(
                                        "/Assembly#/Assemblies/" + id;
             assemblyRes["MemberId"] = id;
             nlohmann::json& jResp = asyncResp->res.jsonValue["Assemblies"];
-            // inserting the assembly object to Assemblies array
-            std::string sortField = "MemberId";
-            redfish::nvidia_chassis_utils::insertSorted(jResp, assemblyRes,
-                                                        sortField);
+            // inserting the assembly object to Assemblies array, sorted by
+            // its D-Bus id; MemberId is renumbered below, so it cannot be
+            // the sort key
+            redfish::nvidia_chassis_utils::insertSortedById(
+                jResp, *sortKeys, id, objPath, assemblyRes);
             // DGXOPENBMC-25716: the @odata.id JSON-pointer fragment must be the
             // element's position in the Assemblies array (RFC 6901), not the
             // D-Bus AssemblyID. When a middle assembly fails to probe, the
@@ -214,7 +220,7 @@ inline void updateAssemblies(
             // fragment
             // (#/Assemblies/2 on a 2-element array) points past the array end,
             // failing the DMTF and NVIDIA Redfish Service Validators.
-            // insertSorted keeps the array ordered, so renumber both the
+            // insertSortedById keeps the array ordered, so renumber both the
             // fragment and MemberId to the element's final array index.
             for (std::size_t idx = 0; idx < jResp.size(); ++idx)
             {
@@ -379,6 +385,9 @@ inline void requestAssemblyRoutes(App& app)
                                                                                           ["Assemblies"] =
                                                                                       nlohmann::json::
                                                                                           array();
+                                                                                  auto sortKeys =
+                                                                                      std::make_shared<
+                                                                                          AssemblySortKeys>();
                                                                                   for (
                                                                                       const std::
                                                                                           string&
@@ -389,7 +398,8 @@ inline void requestAssemblyRoutes(App& app)
                                                                                           asyncResp,
                                                                                           connectionName,
                                                                                           assembly,
-                                                                                          chassisId);
+                                                                                          chassisId,
+                                                                                          sortKeys);
                                                                                   }
                                                                               });
                                                                           return;
@@ -404,6 +414,9 @@ inline void requestAssemblyRoutes(App& app)
                                                                                       string>>(
                                                                               &resp);
 
+                                                                      auto sortKeys =
+                                                                          std::make_shared<
+                                                                              AssemblySortKeys>();
                                                                       for (
                                                                           const std::
                                                                               string&
@@ -426,7 +439,8 @@ inline void requestAssemblyRoutes(App& app)
                                                                                assembly,
                                                                                chassisId(
                                                                                    std::string(
-                                                                                       chassisId))](
+                                                                                       chassisId)),
+                                                                               sortKeys](
                                                                                   const boost::
                                                                                       system::error_code&
                                                                                           ec2,
@@ -455,7 +469,8 @@ inline void requestAssemblyRoutes(App& app)
                                                                                       objInfo[0]
                                                                                           .first,
                                                                                       assembly,
-                                                                                      chassisId);
+                                                                                      chassisId,
+                                                                                      sortKeys);
                                                                               });
                                                                       }
                                                                   });
