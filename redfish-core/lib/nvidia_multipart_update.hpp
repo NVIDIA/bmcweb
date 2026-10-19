@@ -252,6 +252,9 @@ struct PLDMUpdateCtx : public std::enable_shared_from_this<PLDMUpdateCtx>
     redfish::task::Payload payload;
     std::function<void()> onResponseReady;
     std::function<void()> onError;
+    // Set by the writer once the whole file is sent; EOF before that is an
+    // aborted upload.
+    std::shared_ptr<const bool> uploadComplete;
 
     PLDMUpdateCtx(
         const std::shared_ptr<bmcweb::AsyncResp>& asyncRespIn,
@@ -262,7 +265,8 @@ struct PLDMUpdateCtx : public std::enable_shared_from_this<PLDMUpdateCtx>
         const FirmwarePackageInfo& packageIn, bool preUpdateValidationIn,
         std::function<void()> onResponseReadyIn,
         std::function<void()> onErrorIn,
-        const std::shared_ptr<MemoryFileDescriptor>& memfdIn = nullptr) :
+        const std::shared_ptr<MemoryFileDescriptor>& memfdIn = nullptr,
+        std::shared_ptr<const bool> uploadCompleteIn = nullptr) :
         memfd(memfdIn ? std::move(*memfdIn)
                       : MemoryFileDescriptor(getRandomId())),
         asyncResp(asyncRespIn), fileGetSocket(std::move(fileGetSocketIn)),
@@ -270,7 +274,8 @@ struct PLDMUpdateCtx : public std::enable_shared_from_this<PLDMUpdateCtx>
         package(packageIn), preUpdateValidation(preUpdateValidationIn),
         payload(std::move(payloadIn)),
         onResponseReady(std::move(onResponseReadyIn)),
-        onError(std::move(onErrorIn))
+        onError(std::move(onErrorIn)),
+        uploadComplete(std::move(uploadCompleteIn))
     {}
 
     void doRead()
@@ -287,6 +292,12 @@ struct PLDMUpdateCtx : public std::enable_shared_from_this<PLDMUpdateCtx>
     {
         if (ec == boost::asio::error::eof)
         {
+            if (uploadComplete && !*uploadComplete)
+            {
+                BMCWEB_LOG_WARNING(
+                    "Multipart upload did not complete successfully; not starting PLDM update");
+                return;
+            }
             doUpdate();
             return;
         }
@@ -441,7 +452,8 @@ inline void startPLDMUpdate(
     const std::vector<sdbusplus::object_path>& targets,
     const FirmwarePackageInfo& package, bool preUpdateValidation,
     std::function<void()> onResponseReady, std::function<void()> onError,
-    const std::shared_ptr<MemoryFileDescriptor>& memfd = nullptr)
+    const std::shared_ptr<MemoryFileDescriptor>& memfd = nullptr,
+    std::shared_ptr<const bool> uploadComplete = nullptr)
 {
     BMCWEB_LOG_DEBUG("Starting PLDM update for {} targets", targets.size());
 
@@ -450,7 +462,8 @@ inline void startPLDMUpdate(
         std::make_shared<PLDMUpdateCtx>(
             asyncResp, std::move(payload), std::move(fileGetSocket), applyTime,
             forceUpdate, targets, package, preUpdateValidation,
-            std::move(onResponseReady), std::move(onError), memfd);
+            std::move(onResponseReady), std::move(onError), memfd,
+            std::move(uploadComplete));
     if (fileAlreadyLoaded)
     {
         boost::asio::post(getIoContext(),
@@ -522,7 +535,8 @@ inline void afterGetSubtreePaths(
     const boost::system::error_code& ec,
     const std::vector<std::string>& swInvPaths,
     std::function<void()> onResponseReady, std::function<void()> onError,
-    const std::shared_ptr<MemoryFileDescriptor>& memfd = nullptr)
+    const std::shared_ptr<MemoryFileDescriptor>& memfd = nullptr,
+    std::shared_ptr<const bool> uploadComplete = nullptr)
 {
     if (ec)
     {
@@ -557,7 +571,7 @@ inline void afterGetSubtreePaths(
     startPLDMUpdate(asyncResp, std::move(payload), std::move(*fileGetSocket),
                     dbusApplyTime, forceUpdate, validTargets, package,
                     preUpdateValidation, std::move(onResponseReady),
-                    std::move(onError), memfd);
+                    std::move(onError), memfd, std::move(uploadComplete));
 }
 
 // Redfish resource type of a target that parseRfaUri() classifies as a
@@ -751,6 +765,8 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
     std::string pendingFileDataBuffer;
     bool fileSectionComplete = false;
     bool parseComplete = false;
+    // Shared with PLDMUpdateCtx; outlives this object.
+    std::shared_ptr<bool> uploadComplete = std::make_shared<bool>(false);
 
     std::shared_ptr<MemoryFileDescriptor> stagedUpdateFile;
     bool updateParametersReceived = false;
@@ -860,6 +876,11 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
     // service; satellite updates re-serialize the body as multipart form-data.
     bool isLocal = false;
 
+    // Only a successfully forwarded body may keep itself alive for the
+    // satellite reply. Aborted uploads must release the send socket via RAII.
+    SelfPtr keepAliveUntilSatelliteReply;
+    bool satelliteRequestStarted = false;
+
     Payload payload;
 
     void closeSendSocketIfReady()
@@ -884,6 +905,12 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         if (!fileSendSocket.is_open())
         {
             return;
+        }
+        *uploadComplete = state == State::UPDATE_COMPLETE;
+        if (*uploadComplete && !isLocal && satelliteRequestStarted &&
+            !responseReady)
+        {
+            keepAliveUntilSatelliteReply = shared_from_this();
         }
         boost::system::error_code ec;
         fileSendSocket.close(ec);
@@ -919,15 +946,23 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
 
     std::function<void()> responseReadyCallback()
     {
-        return [self(shared_from_this())]() {
-            self->responseReady = true;
-            self->releaseClientResponseIfReady();
+        return [weak(weak_from_this())]() {
+            if (std::shared_ptr<UpdateCtx> self = weak.lock())
+            {
+                self->responseReady = true;
+                self->releaseClientResponseIfReady();
+            }
         };
     }
 
     std::function<void()> failResponseCallback()
     {
-        return [self(shared_from_this())]() { self->failClientResponse(); };
+        return [weak(weak_from_this())]() {
+            if (std::shared_ptr<UpdateCtx> self = weak.lock())
+            {
+                self->failClientResponse();
+            }
+        };
     }
 
     void failClientResponse()
@@ -1539,8 +1574,25 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
 
     void onHttpClientComplete(const SelfPtr& /*self*/)
     {
+        keepAliveUntilSatelliteReply.reset();
         satelliteClient.reset();
         releaseClientResponseIfReady();
+    }
+
+    std::function<void(bool, uint32_t, crow::Response&)>
+        satelliteResponseCallback(const std::string& prefix,
+                                  const boost::urls::url& host)
+    {
+        satelliteRequestStarted = true;
+        return [weak(weak_from_this()), prefix,
+                host](bool keepAlive, uint32_t connId, crow::Response& res) {
+            if (std::shared_ptr<UpdateCtx> self = weak.lock())
+            {
+                self->onHttpClientDataSendComplete(
+                    self, prefix, host, keepAlive, static_cast<int32_t>(connId),
+                    res);
+            }
+        };
     }
 
     void onHttpClientDataSendComplete(
@@ -1548,8 +1600,11 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         const boost::urls::url& satelliteHost, bool /*keepAlive*/,
         int32_t /*connId*/, crow::Response& res)
     {
-        if (responseReady)
+        keepAliveUntilSatelliteReply.reset();
+        if (responseReady || !asyncResp)
         {
+            BMCWEB_LOG_DEBUG(
+                "Client response already sent; ignoring satellite reply");
             return;
         }
         BMCWEB_LOG_DEBUG("Response code: {}", res.resultInt());
@@ -1723,9 +1778,8 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
                 ensuressl::VerifyCertificate::NoVerify, 0);
         crow::ConnectionInfo& conn = *httpClient;
 
-        conn.callback = std::bind_front(
-            &UpdateCtx::onHttpClientDataSendComplete, this, shared_from_this(),
-            satelliteInfo.begin()->first, host);
+        conn.callback =
+            satelliteResponseCallback(satelliteInfo.begin()->first, host);
 
         conn.req.target("/redfish/v1/UpdateService/update-multipart");
         BMCWEB_LOG_DEBUG(
@@ -1758,15 +1812,24 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
 
         conn.req.set(boost::beast::http::field::accept, "application/json");
 
-        conn.req.content_length(
+        size_t bodyLength =
             currentWriteBuffer.size() + pendingWriteBuffer.size() +
-            remainingBodyLength + multipartSerializer.getBoundary().size() + 8);
+            remainingBodyLength + multipartSerializer.getBoundary().size() + 8;
+        conn.req.content_length(bodyLength);
+        // An early EOF (upload dropped) then fails the request.
+        conn.req.body().setFileSize(bodyLength);
 
         conn.req.set(boost::beast::http::field::content_type,
                      multipartSerializer.getContentType());
 
-        conn.onComplete = std::bind_front(&UpdateCtx::onHttpClientComplete,
-                                          this, shared_from_this());
+        // Weak, so the request does not own the context: an aborted upload
+        // must free it by RAII.
+        conn.onComplete = [weak(weak_from_this())]() {
+            if (std::shared_ptr<UpdateCtx> self = weak.lock())
+            {
+                self->onHttpClientComplete(self);
+            }
+        };
         satelliteClient = httpClient;
         conn.startRequest();
 
@@ -1903,7 +1966,7 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
                 asyncResp, std::move(payload), std::move(fileGetSocket),
                 dbusApplyTime, forceUpdate, emptyTargets, package,
                 preUpdateValidation, responseReadyCallback(),
-                failResponseCallback(), stagedUpdateFile);
+                failResponseCallback(), stagedUpdateFile, uploadComplete);
             if (fileAlreadyStaged)
             {
                 stagedUpdateFile.reset();
@@ -1940,7 +2003,7 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
              fileGetSocketPtr, dbusApplyTime, forceUpdate, uriTargets,
              package{package}, preloadedFile = std::move(preloadedFile),
              preUpdateValidation, onResponseReady{responseReadyCallback()},
-             onError{failResponseCallback()}](
+             onError{failResponseCallback()}, uploadComplete{uploadComplete}](
                 const boost::system::error_code& ec,
                 const std::vector<std::string>& swInvPaths) mutable {
                 afterGetSubtreePaths(
@@ -1948,7 +2011,7 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
                     dbusApplyTime, forceUpdate, uriTargets, package,
                     preUpdateValidation, ec, swInvPaths,
                     std::move(onResponseReady), std::move(onError),
-                    preloadedFile);
+                    preloadedFile, uploadComplete);
             });
         if (fileAlreadyStaged)
         {

@@ -775,7 +775,8 @@ uint32_t readHttp2StreamId(std::string_view input)
            static_cast<uint32_t>(static_cast<uint8_t>(input[3]));
 }
 
-Http2ResponseFrames parseHttp2ResponseFrames(std::string_view wireData)
+Http2ResponseFrames parseHttp2ResponseFrames(std::string_view wireData,
+                                             uint32_t expectedStreamId = 1)
 {
     Http2ResponseFrames response;
     constexpr size_t frameHeaderSize = 9;
@@ -791,7 +792,7 @@ Http2ResponseFrames parseHttp2ResponseFrames(std::string_view wireData)
         const uint32_t streamId = readHttp2StreamId(wireData.substr(5, 4));
         const std::string_view payload =
             wireData.substr(frameHeaderSize, length);
-        if (streamId == 1)
+        if (streamId == expectedStreamId)
         {
             if (type == NGHTTP2_HEADERS)
             {
@@ -898,6 +899,75 @@ TEST(Http2Connection, UnauthenticatedStreamingHeadersSendOneResponse)
     EXPECT_EQ(frames.final, 1U);
     EXPECT_EQ(frames.body, "HeadersRejectedResponse");
 
+    conn->close();
+}
+
+struct Http2DelayedResponseHandler : Http2AcceptStreamHandler
+{
+    void handle(const std::shared_ptr<Request>& /*req*/,
+                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+    {
+        handleCount++;
+        if (handleCount == 1)
+        {
+            heldResponse = asyncResp;
+            return;
+        }
+        asyncResp->res.write("StreamThreeResponse");
+    }
+
+    std::shared_ptr<bmcweb::AsyncResp> heldResponse;
+};
+
+TEST(Http2Connection, ResponseAfterStreamResetKeepsConnectionUsable)
+{
+    boost::asio::io_context io;
+    TestStream stream(io);
+    TestStream output(io);
+    stream.connect(output);
+
+    Http2DelayedResponseHandler handler;
+    std::function<std::string()> date([]() { return "TestTime"; });
+    boost::asio::ssl::context sslCtx(boost::asio::ssl::context::tls_server);
+    auto conn = std::make_shared<
+        HTTP2Connection<TestStream, Http2DelayedResponseHandler>>(
+        boost::asio::ssl::stream<TestStream>(std::move(stream), sslCtx),
+        &handler, date, HttpType::HTTP, nullptr,
+        boost::asio::ip::address_v4::loopback());
+    conn->start();
+
+    std::string request =
+        makeHttp2StreamingRequest("/redfish/v1/SessionService/Sessions");
+    boost::asio::write(output, boost::asio::buffer(request));
+    io.poll();
+    ASSERT_TRUE(handler.heldResponse);
+    EXPECT_EQ(parseHttp2ResponseFrames(output.str()).headers, 0U);
+
+    std::string reset;
+    // RST_STREAM(CANCEL), with the four-byte network-order error code.
+    appendHttp2Frame(reset, NGHTTP2_RST_STREAM, NGHTTP2_FLAG_NONE, 1,
+                     std::string("\0\0\0\x08", 4));
+    boost::asio::write(output, boost::asio::buffer(reset));
+    io.restart();
+    io.poll();
+    handler.heldResponse.reset();
+    io.restart();
+    io.poll();
+    EXPECT_EQ(parseHttp2ResponseFrames(output.str()).headers, 0U);
+
+    request = makeHttp2StreamingRequest("/redfish/v1/SessionService/Sessions",
+                                        3, false);
+    boost::system::error_code ec;
+    boost::asio::write(output, boost::asio::buffer(request), ec);
+    EXPECT_FALSE(ec);
+    io.restart();
+    io.poll();
+
+    Http2ResponseFrames frames = parseHttp2ResponseFrames(output.str(), 3);
+    EXPECT_EQ(handler.handleCount, 2U);
+    EXPECT_EQ(frames.headers, 1U);
+    EXPECT_EQ(frames.final, 1U);
+    EXPECT_EQ(frames.body, "StreamThreeResponse");
     conn->close();
 }
 
