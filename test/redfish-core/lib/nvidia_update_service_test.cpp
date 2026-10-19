@@ -4,19 +4,28 @@
 
 #include "async_resp.hpp"
 #include "commit_image.hpp"
+#include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
 #include "nvidia_update_service.hpp"
+#include "utils/redfish_response_utils.hpp"
 
 #include <asm-generic/errno.h>
 #include <unistd.h>
 
+#include <boost/asio/io_context.hpp>
 #include <boost/beast/http/status.hpp>
 #include <boost/system/errc.hpp>
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
+#include <sdbusplus/asio/connection.hpp>
+#include <sdbusplus/message/native_types.hpp>
 
+#include <cerrno>
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <map>
 #include <memory>
@@ -368,4 +377,630 @@ TEST_F(ActiveSlotCheckTest, FailureIsKeptWhenOtherLookupsFinishLater)
 }
 
 } // namespace
+
+namespace nvidia
+{
+namespace
+{
+
+constexpr const char* chassisPath =
+    "/xyz/openbmc_project/inventory/system/chassis/Chassis_0";
+constexpr const char* adapterPath =
+    "/xyz/openbmc_project/inventory/system/chassis/NIC_0";
+constexpr const char* portPath =
+    "/xyz/openbmc_project/inventory/system/chassis/NIC_0/Ports/Port_0";
+constexpr const char* portUri =
+    "/redfish/v1/Chassis/Chassis_0/NetworkAdapters/NIC_0/Ports/Port_0";
+constexpr const char* adapterUri =
+    "/redfish/v1/Chassis/Chassis_0/NetworkAdapters/NIC_0";
+constexpr const char* inventoryService = "xyz.openbmc_project.Inventory";
+
+PortRelatedItemContext contextFor(const std::string& swPartNumber)
+{
+    PortRelatedItemContext ctx;
+    ctx.swId = "Transceiver_0_Firmware";
+    ctx.swPath = "/xyz/openbmc_project/software/Transceiver_0_Firmware";
+    ctx.portPath = portPath;
+    ctx.portUri = portUri;
+    ctx.swPartNumber = swPartNumber;
+    ctx.transceiverPath = std::string(portPath) + "/Transceiver";
+    return ctx;
+}
+
+boost::system::error_code errorCode(int value)
+{
+    return {value, boost::system::generic_category()};
+}
+
+void expectNothingRendered(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("RelatedItem"));
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("RelatedItem@odata.count"));
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("Manufacturer"));
+}
+
+void expectInternalError(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
+    EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
+              "Base.1.19.InternalError");
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("RelatedItem"));
+}
+
+void expectOnlyTheAdapter(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], adapterUri);
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_FALSE(json.contains("Manufacturer"));
+}
+
+void addAdapter(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    const std::function<void(const std::string&)> noContinuation;
+    afterGetNetworkAdapterParentChassis(
+        asyncResp, sdbusplus::object_path(adapterPath), noContinuation, {},
+        {chassisPath});
+}
+
+TEST(PortUriFromAdapterUri, AppendsThePortToTheAdapterUri)
+{
+    EXPECT_EQ(portUriFromAdapterUri(adapterUri, portPath), portUri);
+}
+
+TEST(ObjectImplements, LooksAtEveryService)
+{
+    const dbus::utility::MapperGetObject object = {
+        {"service.one", {std::string(inventoryChassisInterface)}},
+        {"service.two", {std::string(inventoryNetworkInterface)}}};
+
+    EXPECT_TRUE(objectImplements(object, inventoryNetworkInterface));
+    EXPECT_TRUE(objectImplements(object, inventoryChassisInterface));
+    EXPECT_FALSE(objectImplements(object, inventoryBoardInterface));
+    EXPECT_FALSE(objectImplements({}, inventoryNetworkInterface));
+}
+
+TEST(ApplyPortRelatedItem, MatchAddsPortAndManufacturer)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "VENDOR");
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_TRUE(json.contains("RelatedItem"));
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], portUri);
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_EQ(json["Manufacturer"], "VENDOR");
+}
+
+TEST(ApplyPortRelatedItem, KeepsOtherItemsAndDeduplicates)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["RelatedItem"] =
+        nlohmann::json::array({{{"@odata.id", adapterUri}}});
+    asyncResp->res.jsonValue["RelatedItem@odata.count"] = size_t{1};
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "VENDOR");
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "VENDOR");
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{2});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], adapterUri);
+    EXPECT_EQ(json["RelatedItem"][1]["@odata.id"], portUri);
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{2});
+}
+
+TEST(ApplyPortRelatedItem, MismatchWithholdsBoth)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-2", "VENDOR");
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(ApplyPortRelatedItem, EmptyPartNumbersNeverMatch)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    applyPortRelatedItem(asyncResp, contextFor(""), "", "VENDOR");
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(ApplyPortRelatedItem, NotSupportedPartNumbersNeverMatch)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["RelatedItem"] =
+        nlohmann::json::array({{{"@odata.id", adapterUri}}});
+    asyncResp->res.jsonValue["RelatedItem@odata.count"] = size_t{1};
+    const std::string marker(propertyNotSupported);
+
+    applyPortRelatedItem(asyncResp, contextFor(marker), marker, "VENDOR");
+
+    expectOnlyTheAdapter(asyncResp);
+
+    // The marker on one side only is an ordinary mismatch.
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), marker, "VENDOR");
+    applyPortRelatedItem(asyncResp, contextFor(marker), "PN-1", "VENDOR");
+
+    expectOnlyTheAdapter(asyncResp);
+}
+
+TEST(ApplyPortRelatedItem, TransceiverManufacturerWins)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["Manufacturer"] = "FIRMWARE VENDOR";
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "VENDOR");
+
+    EXPECT_EQ(asyncResp->res.jsonValue["Manufacturer"], "VENDOR");
+}
+
+TEST(ApplyPortRelatedItem, EmptyManufacturerIsNotRendered)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "");
+
+    EXPECT_TRUE(asyncResp->res.jsonValue.contains("RelatedItem"));
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("Manufacturer"));
+}
+
+TEST(ApplyPortRelatedItem, InvalidManufacturerKeepsThePublishedValue)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["Manufacturer"] = "FIRMWARE VENDOR";
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1",
+                         "VEN\x01"
+                         "DOR");
+
+    EXPECT_TRUE(asyncResp->res.jsonValue.contains("RelatedItem"));
+    EXPECT_EQ(asyncResp->res.jsonValue["Manufacturer"], "FIRMWARE VENDOR");
+}
+
+TEST(ApplyPortRelatedItem, NotSupportedManufacturerKeepsThePublishedValue)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["Manufacturer"] = "FIRMWARE VENDOR";
+
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1",
+                         std::string(propertyNotSupported));
+
+    EXPECT_TRUE(asyncResp->res.jsonValue.contains("RelatedItem"));
+    EXPECT_EQ(asyncResp->res.jsonValue["Manufacturer"], "FIRMWARE VENDOR");
+}
+
+TEST(NetworkAdapterRelatedItem, ListedOnceForBothPorts)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    const sdbusplus::object_path adapter(adapterPath);
+    std::vector<std::string> links;
+    const std::function<void(const std::string&)> keepLink =
+        [&links](const std::string& link) { links.push_back(link); };
+
+    afterGetNetworkAdapterParentChassis(asyncResp, adapter, keepLink, {},
+                                        {chassisPath});
+    afterGetNetworkAdapterParentChassis(asyncResp, adapter, keepLink, {},
+                                        {chassisPath});
+
+    expectOnlyTheAdapter(asyncResp);
+    // Each port gets the adapter URI that its Port URI is built from.
+    ASSERT_EQ(links.size(), size_t{2});
+    EXPECT_EQ(links[0], adapterUri);
+    EXPECT_EQ(links[1], adapterUri);
+    EXPECT_EQ(portUriFromAdapterUri(links[0], portPath), portUri);
+}
+
+TEST(NetworkAdapterRelatedItem, ParentChassisErrorAddsNothing)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    bool called = false;
+    const std::function<void(const std::string&)> markCalled =
+        [&called](const std::string& /*link*/) { called = true; };
+
+    afterGetNetworkAdapterParentChassis(
+        asyncResp, sdbusplus::object_path(adapterPath), markCalled,
+        errorCode(EBADR), {});
+
+    expectNothingRendered(asyncResp);
+    EXPECT_FALSE(called);
+}
+
+TEST(NetworkAdapterRelatedItem, UnresolvedChassisIsListedButNotHandedOn)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::vector<std::string> links;
+    const std::function<void(const std::string&)> keepLink =
+        [&links](const std::string& link) { links.push_back(link); };
+
+    // The association exists but names no chassis.
+    afterGetNetworkAdapterParentChassis(
+        asyncResp, sdbusplus::object_path(adapterPath), keepLink, {}, {});
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"],
+              "/redfish/v1/Chassis/Networkadapter/NetworkAdapters/NIC_0");
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_TRUE(links.empty());
+
+    // A resolved chassis hands its URI on, once per call.
+    afterGetNetworkAdapterParentChassis(
+        asyncResp, sdbusplus::object_path(adapterPath), keepLink, {},
+        {chassisPath});
+
+    ASSERT_EQ(links.size(), size_t{1});
+    EXPECT_EQ(links[0], adapterUri);
+}
+
+TEST(NetworkAdapterRelatedItem, AdapterThatIsItsOwnChassis)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    const sdbusplus::object_path adapter(chassisPath);
+    const std::string ownChassisUri =
+        "/redfish/v1/Chassis/Chassis_0/NetworkAdapters/Chassis_0";
+    std::string link;
+    const std::function<void(const std::string&)> keepLink =
+        [&link](const std::string& uri) { link = uri; };
+
+    getRelatedItemsNetworkAdapter(asyncResp, adapter, true, keepLink);
+    getRelatedItemsNetworkAdapter(asyncResp, adapter, true);
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], ownChassisUri);
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_EQ(link, ownChassisUri);
+    EXPECT_EQ(portUriFromAdapterUri(link, portPath),
+              ownChassisUri + "/Ports/Port_0");
+}
+
+TEST(NetworkAdapterRelatedItem, StaysWhenThePartNumberDiffers)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    addAdapter(asyncResp);
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-2", "VENDOR");
+
+    expectOnlyTheAdapter(asyncResp);
+}
+
+TEST(NetworkAdapterRelatedItem, StaysWithoutTransceiverAsset)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+
+    addAdapter(asyncResp);
+    afterGetTransceiverObjectForPort(asyncResp, ctx, {}, {});
+
+    expectOnlyTheAdapter(asyncResp);
+}
+
+TEST(NetworkAdapterRelatedItem, ListedWithThePortOnAMatch)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    addAdapter(asyncResp);
+    applyPortRelatedItem(asyncResp, contextFor("PN-1"), "PN-1", "VENDOR");
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    ASSERT_EQ(json["RelatedItem"].size(), size_t{2});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], adapterUri);
+    EXPECT_EQ(json["RelatedItem"][1]["@odata.id"], portUri);
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{2});
+    EXPECT_EQ(json["Manufacturer"], "VENDOR");
+}
+
+TEST(AfterGetTransceiverAssetForPort, ErrorWithholds)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, errorCode(EBADR), {});
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(AfterGetTransceiverAssetForPort, WrongTypeIsInternalError)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"PartNumber", true}, {"Manufacturer", std::string("VENDOR")}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    expectInternalError(asyncResp);
+}
+
+TEST(AfterGetTransceiverAssetForPort, MissingPartNumberIsAMismatch)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"Manufacturer", std::string("VENDOR")}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(AfterGetTransceiverAssetForPort, MatchingPartNumberAddsBoth)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"PartNumber", std::string("PN-1")},
+        {"Manufacturer", std::string("VENDOR")},
+        {"SerialNumber", std::string("SN-1")}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], portUri);
+    EXPECT_EQ(json["Manufacturer"], "VENDOR");
+}
+
+TEST(AfterGetTransceiverAssetForPort, NotAvailableWithholdsPortAndManufacturer)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["Manufacturer"] = "FIRMWARE VENDOR";
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"PartNumber", std::string("PN-1")},
+        {"Manufacturer", std::string("VENDOR")},
+        {"Available", false}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+    EXPECT_FALSE(json.contains("RelatedItem"));
+    EXPECT_EQ(json["Manufacturer"], "FIRMWARE VENDOR");
+}
+
+TEST(AfterGetTransceiverAssetForPort, AvailableAddsPortAndManufacturer)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    asyncResp->res.jsonValue["Manufacturer"] = "FIRMWARE VENDOR";
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"PartNumber", std::string("PN-1")},
+        {"Manufacturer", std::string("VENDOR")},
+        {"Available", true}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_EQ(json["RelatedItem@odata.count"], size_t{1});
+    EXPECT_EQ(json["RelatedItem"][0]["@odata.id"], portUri);
+    EXPECT_EQ(json["Manufacturer"], "VENDOR");
+}
+
+TEST(AfterGetTransceiverAssetForPort, AvailableWrongTypeIsInternalError)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    dbus::utility::DBusPropertiesMap properties = {
+        {"PartNumber", std::string("PN-1")},
+        {"Manufacturer", std::string("VENDOR")},
+        {"Available", std::string("true")}};
+
+    afterGetTransceiverAssetForPort(asyncResp, ctx, {}, properties);
+
+    expectInternalError(asyncResp);
+}
+
+TEST(AfterGetTransceiverObjectForPort, MissingAssetInterfaceWithholds)
+{
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    {
+        std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+            std::make_shared<bmcweb::AsyncResp>();
+        afterGetTransceiverObjectForPort(asyncResp, ctx, errorCode(EBADR), {});
+        expectNothingRendered(asyncResp);
+    }
+    {
+        std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+            std::make_shared<bmcweb::AsyncResp>();
+        afterGetTransceiverObjectForPort(asyncResp, ctx, {}, {});
+        expectNothingRendered(asyncResp);
+    }
+    {
+        std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+            std::make_shared<bmcweb::AsyncResp>();
+        afterGetTransceiverObjectForPort(asyncResp, ctx, errorCode(ETIMEDOUT),
+                                         {});
+        expectNothingRendered(asyncResp);
+    }
+}
+
+TEST(AfterGetPortTransceiverForRelatedItem, MissingTransceiverWithholds)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+
+    afterGetPortTransceiverForRelatedItem(asyncResp, ctx, errorCode(EBADR), {});
+    afterGetPortTransceiverForRelatedItem(asyncResp, ctx, {}, {});
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(AfterGetSoftwarePartNumber, ErrorWithholds)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor(""));
+
+    afterGetSoftwarePartNumber(asyncResp, ctx, errorCode(EBADR), {});
+
+    expectNothingRendered(asyncResp);
+    EXPECT_TRUE(ctx->swPartNumber.empty());
+}
+
+TEST(AfterGetSoftwarePartNumber, WrongTypeIsInternalError)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor(""));
+    dbus::utility::DBusPropertiesMap properties = {{"PartNumber", true}};
+
+    afterGetSoftwarePartNumber(asyncResp, ctx, {}, properties);
+
+    expectInternalError(asyncResp);
+}
+
+TEST(AfterGetSoftwarePartNumber, NoPartNumberStopsTheLookup)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor(""));
+    dbus::utility::DBusPropertiesMap noPartNumber = {
+        {"Manufacturer", std::string("VENDOR")}};
+    dbus::utility::DBusPropertiesMap emptyPartNumber = {
+        {"PartNumber", std::string()}};
+
+    afterGetSoftwarePartNumber(asyncResp, ctx, {}, noPartNumber);
+    afterGetSoftwarePartNumber(asyncResp, ctx, {}, emptyPartNumber);
+
+    expectNothingRendered(asyncResp);
+    EXPECT_TRUE(ctx->swPartNumber.empty());
+}
+
+TEST(AfterGetSoftwareAssetObject, MissingAssetWithholds)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor(""));
+
+    afterGetSoftwareAssetObject(asyncResp, ctx, errorCode(EBADR), {});
+    afterGetSoftwareAssetObject(asyncResp, ctx, errorCode(EIO), {});
+    afterGetSoftwareAssetObject(asyncResp, ctx, {}, {});
+
+    expectNothingRendered(asyncResp);
+}
+
+TEST(AfterGetPortParentObject, OtherDeviceAddsNothing)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    ctx->portUri.clear();
+    const dbus::utility::MapperGetObject board = {
+        {inventoryService, {std::string(inventoryBoardInterface)}}};
+
+    afterGetPortParentObject(asyncResp, ctx, adapterPath, errorCode(EBADR), {});
+    afterGetPortParentObject(asyncResp, ctx, adapterPath, errorCode(EIO), {});
+    afterGetPortParentObject(asyncResp, ctx, adapterPath, {}, {});
+    afterGetPortParentObject(asyncResp, ctx, adapterPath, {}, board);
+
+    expectNothingRendered(asyncResp);
+    EXPECT_TRUE(ctx->portUri.empty());
+}
+
+TEST(AfterGetPortParentDevice, MissingAdapterWithholds)
+{
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor(""));
+
+    afterGetPortParentDevice(asyncResp, ctx, errorCode(EBADR), {});
+    afterGetPortParentDevice(asyncResp, ctx, {}, {});
+
+    expectNothingRendered(asyncResp);
+}
+
+// Disabled: afterPortAdapterLink() issues the mapper call for the firmware
+// object, and a unit test has no system bus to send it on.
+TEST(AfterPortAdapterLink, DISABLED_DerivesThePortUriOnSystemBus)
+{
+    boost::asio::io_context ioc;
+    sdbusplus::asio::connection conn(ioc);
+    crow::connections::systemBus = &conn;
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    std::shared_ptr<PortRelatedItemContext> ctx =
+        std::make_shared<PortRelatedItemContext>(contextFor("PN-1"));
+    ctx->portUri.clear();
+
+    afterPortAdapterLink(asyncResp, ctx, adapterUri);
+    ioc.run_for(std::chrono::milliseconds(100));
+    crow::connections::systemBus = nullptr;
+
+    // The firmware object does not exist: the Port is not listed.
+    EXPECT_EQ(ctx->portUri, portUri);
+    expectNothingRendered(asyncResp);
+}
+
+// Disabled: getRelatedItemsPort() only issues the first mapper call, and a
+// unit test has no system bus to send it on.
+TEST(GetRelatedItemsPort, DISABLED_UnknownPortAddsNothingOnSystemBus)
+{
+    boost::asio::io_context ioc;
+    sdbusplus::asio::connection conn(ioc);
+    crow::connections::systemBus = &conn;
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    getRelatedItemsPort(
+        asyncResp,
+        sdbusplus::object_path(
+            "/xyz/openbmc_project/software/Transceiver_0_Firmware"),
+        sdbusplus::object_path(portPath));
+    ioc.run_for(std::chrono::milliseconds(100));
+    crow::connections::systemBus = nullptr;
+
+    // The port has no parent_device association: nothing is listed.
+    expectNothingRendered(asyncResp);
+}
+
+} // namespace
+} // namespace nvidia
 } // namespace redfish

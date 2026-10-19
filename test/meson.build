@@ -64,6 +64,7 @@ srcfiles_unittest = files(
     'redfish-core/include/utils/nvidia_sensor_utils_test.cpp',
     'redfish-core/include/utils/nvidia_systems_util_test.cpp',
     'redfish-core/include/utils/nvidia_utils_test.cpp',
+    'redfish-core/include/utils/port_sfp_utils_test.cpp',
     'redfish-core/include/utils/query_param_test.cpp',
     'redfish-core/include/utils/redfish_response_utils_test.cpp',
     'redfish-core/include/utils/resource_utils_test.cpp',

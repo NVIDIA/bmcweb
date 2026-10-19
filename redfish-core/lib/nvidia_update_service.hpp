@@ -43,6 +43,7 @@
 #include "utils/dbus_utils.hpp"
 #include "utils/hex_utils.hpp"
 #include "utils/nvidia_utils.hpp"
+#include "utils/port_sfp_utils.hpp"
 #include "utils/redfish_response_utils.hpp"
 #include "utils/sw_utils.hpp"
 
@@ -1150,9 +1151,59 @@ inline static void getRelatedItemsSwitch(
         });
 }
 
+inline static void afterGetNetworkAdapterParentChassis(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const sdbusplus::object_path& objPath,
+    const std::function<void(const std::string&)>& afterAdapterLink,
+    const boost::system::error_code& errorCode,
+    const std::vector<std::string>& data)
+{
+    if (errorCode)
+    {
+        if (isObjectMapperNotFound(errorCode))
+        {
+            BMCWEB_LOG_DEBUG("No parent_chassis association for {}",
+                             objPath.str);
+        }
+        else
+        {
+            BMCWEB_LOG_WARNING("parent_chassis lookup failed for {}: {}",
+                               objPath.str, errorCode);
+        }
+        return;
+    }
+    std::string networAdapterChassisName = "Networkadapter";
+    if (!data.empty())
+    {
+        sdbusplus::object_path myLocalPath(data.front());
+        networAdapterChassisName = myLocalPath.filename();
+    }
+    nlohmann::json& relatedItem = asyncResp->res.jsonValue["RelatedItem"];
+    nlohmann::json& relatedItemCount =
+        asyncResp->res.jsonValue["RelatedItem@odata.count"];
+    const std::string adapterLink =
+        "/redfish/v1/Chassis/" + networAdapterChassisName +
+        "/NetworkAdapters/" + objPath.filename();
+    if (!relatedItemAlreadyPresent(relatedItem, adapterLink))
+    {
+        nlohmann::json::object_t item;
+        item["@odata.id"] = adapterLink;
+        relatedItem.push_back(std::move(item));
+    }
+    relatedItemCount = relatedItem.size();
+    // A link built on the fallback chassis name is not handed on.
+    if (afterAdapterLink && !data.empty())
+    {
+        afterAdapterLink(adapterLink);
+    }
+}
+
+// afterAdapterLink, when given, receives the URI of the listed adapter once
+// its chassis is resolved.
 inline static void getRelatedItemsNetworkAdapter(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const sdbusplus::object_path& objPath, bool objectIsChassis)
+    const sdbusplus::object_path& objPath, bool objectIsChassis,
+    const std::function<void(const std::string&)>& afterAdapterLink = {})
 {
     if (objectIsChassis)
     {
@@ -1170,45 +1221,360 @@ inline static void getRelatedItemsNetworkAdapter(
             relatedItem.push_back({{"@odata.id", adapterLink}});
         }
         relatedItemCount = relatedItem.size();
+        if (afterAdapterLink)
+        {
+            afterAdapterLink(adapterLink);
+        }
         return;
     }
     dbus::utility::getProperty<std::vector<std::string>>(
         "xyz.openbmc_project.ObjectMapper", objPath.str + "/parent_chassis",
         "xyz.openbmc_project.Association", "endpoints",
-        [asyncResp, objPath](const boost::system::error_code& errorCode,
-                             const std::vector<std::string>& data) {
-            if (errorCode)
-            {
-                BMCWEB_LOG_ERROR("error_code = {}", errorCode);
-                BMCWEB_LOG_ERROR("error msg = {}", errorCode.message());
-                return;
-            }
-            std::string networAdapterChassisName = "Networkadapter";
-            if (!data.empty())
-            {
-                sdbusplus::object_path myLocalPath(data.front());
-                networAdapterChassisName = myLocalPath.filename();
-            }
-            nlohmann::json& relatedItem =
-                asyncResp->res.jsonValue["RelatedItem"];
-            nlohmann::json& relatedItemCount =
-                asyncResp->res.jsonValue["RelatedItem@odata.count"];
-            relatedItem.push_back(
-                {{"@odata.id",
-                  "/redfish/v1/Chassis/" + networAdapterChassisName +
-                      "/NetworkAdapters/" + objPath.filename()}});
-
-            relatedItemCount = relatedItem.size();
-        });
+        std::bind_front(afterGetNetworkAdapterParentChassis, asyncResp, objPath,
+                        afterAdapterLink));
 }
+
+namespace nvidia
+{
+
+constexpr std::string_view inventoryAssetInterface =
+    "xyz.openbmc_project.Inventory.Decorator.Asset";
+constexpr std::string_view inventoryPortInterface =
+    "xyz.openbmc_project.Inventory.Item.Port";
+constexpr std::string_view inventoryNetworkInterface =
+    "xyz.openbmc_project.Inventory.Item.NetworkInterface";
+constexpr std::string_view inventoryBoardInterface =
+    "xyz.openbmc_project.Inventory.Item.Board";
+constexpr std::string_view inventoryChassisInterface =
+    "xyz.openbmc_project.Inventory.Item.Chassis";
+
+/*
+ * RelatedItem for a firmware entry whose inventory association points at the
+ * ports of a NetworkAdapter, as the entry of a transceiver module does.
+ * <port>/parent_device gives the device of the port. The branch goes on only
+ * when that object is a network adapter (Inventory.Item.NetworkInterface):
+ * getRelatedItemsNetworkAdapter() lists the NetworkAdapter, whatever the part
+ * numbers, and the Port URI is the adapter URI plus /Ports/<port>.
+ *
+ * The Port link and the transceiver's vendor name (Manufacturer) are rendered
+ * when the firmware object's Asset.PartNumber equals the PartNumber of the
+ * transceiver object reached through <port>/hosting. An empty part number or
+ * the NOT_SUPPORTED marker names no part and matches nothing. The check
+ * leaves out a port whose module reports a different part number, for example
+ * a module swapped before the next firmware discovery. It cannot tell two
+ * modules of the same type apart: with the same part number in both cages
+ * both ports are listed. While the transceiver object's Available flag is
+ * false the identity it holds is not confirmed for the module in the cage, so
+ * neither the Port nor the vendor name is taken from it; an object without
+ * the flag counts as available. The NetworkAdapter link does not depend on
+ * the flag.
+ *
+ * The transceiver object is read as port_sfp_utils reads it: all properties
+ * in one call, picked by name. A missing association, object, interface or
+ * part number is an expected state and is logged at debug level; other D-Bus
+ * failures are logged as warnings. The branch walks associations published
+ * by the NVIDIA producers and is built only with the NVIDIA OEM properties.
+ */
+struct PortRelatedItemContext
+{
+    std::string swId;
+    std::string swPath;
+    std::string portPath;
+    std::string portUri;
+    std::string swPartNumber;
+    std::string transceiverPath;
+};
+
+inline static void logPortRelatedItemLookup(const PortRelatedItemContext& ctx,
+                                            std::string_view what,
+                                            const boost::system::error_code& ec)
+{
+    if (ec && !isObjectMapperNotFound(ec))
+    {
+        BMCWEB_LOG_WARNING(
+            "Firmware inventory {}: {} lookup failed for port {}: {}", ctx.swId,
+            what, ctx.portPath, ec);
+        return;
+    }
+    BMCWEB_LOG_DEBUG("Firmware inventory {}: no {} for port {}", ctx.swId, what,
+                     ctx.portPath);
+}
+
+[[nodiscard]] inline static bool objectImplements(
+    const dbus::utility::MapperGetObject& object, std::string_view interface)
+{
+    return std::ranges::any_of(object, [interface](const auto& service) {
+        return std::ranges::find(service.second, interface) !=
+               service.second.end();
+    });
+}
+
+[[nodiscard]] inline static std::string portUriFromAdapterUri(
+    const std::string& adapterUri, const std::string& portPath)
+{
+    return adapterUri +
+           std::string(
+               boost::urls::format("/Ports/{}",
+                                   sdbusplus::object_path(portPath).filename())
+                   .buffer());
+}
+
+inline static void applyPortRelatedItem(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const PortRelatedItemContext& ctx, const std::string& transceiverPartNumber,
+    const std::string& transceiverManufacturer)
+{
+    // The part numbers have to be equal, and an empty one or the
+    // NOT_SUPPORTED marker names no part: two of those do not match.
+    if (ctx.swPartNumber.empty() || ctx.swPartNumber == propertyNotSupported ||
+        ctx.swPartNumber != transceiverPartNumber)
+    {
+        BMCWEB_LOG_DEBUG(
+            "Firmware inventory {}: PartNumber '{}' does not match PartNumber "
+            "'{}' of transceiver {} on port {}; Port not listed",
+            ctx.swId, ctx.swPartNumber, transceiverPartNumber,
+            ctx.transceiverPath, ctx.portPath);
+        return;
+    }
+
+    nlohmann::json& relatedItem = asyncResp->res.jsonValue["RelatedItem"];
+    if (!relatedItemAlreadyPresent(relatedItem, ctx.portUri))
+    {
+        nlohmann::json::object_t item;
+        item["@odata.id"] = ctx.portUri;
+        relatedItem.push_back(std::move(item));
+    }
+    asyncResp->res.jsonValue["RelatedItem@odata.count"] = relatedItem.size();
+
+    if (transceiverManufacturer.empty() ||
+        transceiverManufacturer == propertyNotSupported)
+    {
+        return;
+    }
+    if (!port_sfp_utils::identityValueValid(transceiverManufacturer))
+    {
+        BMCWEB_LOG_DEBUG(
+            "Firmware inventory {}: Manufacturer of transceiver {} is not a "
+            "printable identity value; Manufacturer kept as published",
+            ctx.swId, ctx.transceiverPath);
+        return;
+    }
+    asyncResp->res.jsonValue["Manufacturer"] = transceiverManufacturer;
+}
+
+inline static void afterGetTransceiverAssetForPort(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::DBusPropertiesMap& properties)
+{
+    if (ec)
+    {
+        logPortRelatedItemLookup(*ctx, "transceiver properties", ec);
+        return;
+    }
+
+    const std::string* partNumber = nullptr;
+    const std::string* manufacturer = nullptr;
+    const bool* available = nullptr;
+    const bool success = sdbusplus::unpackPropertiesNoThrow(
+        dbus_utils::UnpackErrorPrinter(), properties, "PartNumber", partNumber,
+        "Manufacturer", manufacturer, "Available", available);
+    if (!success)
+    {
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    if (available != nullptr && !*available)
+    {
+        BMCWEB_LOG_DEBUG(
+            "Firmware inventory {}: identity of transceiver {} on port {} is "
+            "not available; Port not listed",
+            ctx->swId, ctx->transceiverPath, ctx->portPath);
+        return;
+    }
+
+    std::string transceiverPartNumber;
+    if (partNumber != nullptr)
+    {
+        transceiverPartNumber = *partNumber;
+    }
+    std::string transceiverManufacturer;
+    if (manufacturer != nullptr)
+    {
+        transceiverManufacturer = *manufacturer;
+    }
+    applyPortRelatedItem(asyncResp, *ctx, transceiverPartNumber,
+                         transceiverManufacturer);
+}
+
+inline static void afterGetTransceiverObjectForPort(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec || object.empty())
+    {
+        // The Asset interface is absent while the producer reports no
+        // identity; there is nothing to compare.
+        logPortRelatedItemLookup(*ctx, "transceiver Asset interface", ec);
+        return;
+    }
+    // GetAll(""): Available comes with the Asset properties in one call.
+    dbus::utility::getAllProperties(
+        object.front().first, ctx->transceiverPath, "",
+        std::bind_front(afterGetTransceiverAssetForPort, asyncResp, ctx));
+}
+
+inline static void afterGetPortTransceiverForRelatedItem(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    if (ec || endpoints.empty())
+    {
+        logPortRelatedItemLookup(*ctx, "hosting association", ec);
+        return;
+    }
+    ctx->transceiverPath = endpoints.front();
+    dbus::utility::getDbusObjectReportNotFound(
+        ctx->transceiverPath,
+        std::array<std::string_view, 1>{inventoryAssetInterface},
+        std::bind_front(afterGetTransceiverObjectForPort, asyncResp, ctx));
+}
+
+inline static void afterGetSoftwarePartNumber(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::DBusPropertiesMap& properties)
+{
+    if (ec)
+    {
+        logPortRelatedItemLookup(*ctx, "firmware Asset properties", ec);
+        return;
+    }
+
+    const std::string* partNumber = nullptr;
+    const bool success = sdbusplus::unpackPropertiesNoThrow(
+        dbus_utils::UnpackErrorPrinter(), properties, "PartNumber", partNumber);
+    if (!success)
+    {
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    if (partNumber == nullptr || partNumber->empty())
+    {
+        BMCWEB_LOG_DEBUG(
+            "Firmware inventory {}: no PartNumber to compare with the "
+            "transceiver of port {}",
+            ctx->swId, ctx->portPath);
+        return;
+    }
+    ctx->swPartNumber = *partNumber;
+    dbus::utility::getAssociationEndPoints(
+        ctx->portPath + "/hosting",
+        std::bind_front(afterGetPortTransceiverForRelatedItem, asyncResp, ctx));
+}
+
+inline static void afterGetSoftwareAssetObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec || object.empty())
+    {
+        logPortRelatedItemLookup(*ctx, "firmware Asset interface", ec);
+        return;
+    }
+    dbus::utility::getAllProperties(
+        object.front().first, ctx->swPath, std::string(inventoryAssetInterface),
+        std::bind_front(afterGetSoftwarePartNumber, asyncResp, ctx));
+}
+
+inline static void afterPortAdapterLink(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const std::string& adapterUri)
+{
+    ctx->portUri = portUriFromAdapterUri(adapterUri, ctx->portPath);
+    dbus::utility::getDbusObjectReportNotFound(
+        ctx->swPath, std::array<std::string_view, 1>{inventoryAssetInterface},
+        std::bind_front(afterGetSoftwareAssetObject, asyncResp, ctx));
+}
+
+inline static void afterGetPortParentObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const std::string& parentPath, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec || !objectImplements(object, inventoryNetworkInterface))
+    {
+        // The port of another kind of device, a switch or a processor, has
+        // no NetworkAdapter and no NetworkAdapter Port to list.
+        logPortRelatedItemLookup(*ctx, "network adapter", ec);
+        return;
+    }
+    const bool adapterIsChassis =
+        objectImplements(object, inventoryBoardInterface) ||
+        objectImplements(object, inventoryChassisInterface);
+    getRelatedItemsNetworkAdapter(
+        asyncResp, sdbusplus::object_path(parentPath), adapterIsChassis,
+        std::bind_front(afterPortAdapterLink, asyncResp, ctx));
+}
+
+inline static void afterGetPortParentDevice(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::shared_ptr<PortRelatedItemContext>& ctx,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    if (ec || endpoints.empty())
+    {
+        logPortRelatedItemLookup(*ctx, "parent_device association", ec);
+        return;
+    }
+    const std::string& parentPath = endpoints.front();
+    dbus::utility::getDbusObjectReportNotFound(
+        parentPath,
+        std::array<std::string_view, 3>{inventoryNetworkInterface,
+                                        inventoryBoardInterface,
+                                        inventoryChassisInterface},
+        std::bind_front(afterGetPortParentObject, asyncResp, ctx, parentPath));
+}
+
+inline static void getRelatedItemsPort(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const sdbusplus::object_path& swPath,
+    const sdbusplus::object_path& portPath)
+{
+    if constexpr (BMCWEB_NVIDIA_OEM_PROPERTIES)
+    {
+        std::shared_ptr<PortRelatedItemContext> ctx =
+            std::make_shared<PortRelatedItemContext>();
+        ctx->swId = swPath.filename();
+        ctx->swPath = swPath.str;
+        ctx->portPath = portPath.str;
+        dbus::utility::getAssociationEndPoints(
+            portPath.str + "/parent_device",
+            std::bind_front(afterGetPortParentDevice, asyncResp, ctx));
+    }
+}
+
+} // namespace nvidia
 
 inline static void getRelatedItemsOther(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
+    const sdbusplus::object_path& swPath,
     const sdbusplus::object_path& association)
 {
     // Find supported device types.
     dbus::utility::async_method_call(
-        [aResp, association](
+        [aResp, swPath, association](
             const boost::system::error_code& ec,
             const std::vector<std::pair<std::string, std::vector<std::string>>>&
                 objects) {
@@ -1299,6 +1665,11 @@ inline static void getRelatedItemsOther(
                         getRelatedItemsNetworkAdapter(aResp, association,
                                                       objectIsChassis);
                     }
+
+                    if (interfaces == nvidia::inventoryPortInterface)
+                    {
+                        nvidia::getRelatedItemsPort(aResp, swPath, association);
+                    }
                 }
             }
 
@@ -1307,7 +1678,7 @@ inline static void getRelatedItemsOther(
         "xyz.openbmc_project.ObjectMapper",
         "/xyz/openbmc_project/object_mapper",
         "xyz.openbmc_project.ObjectMapper", "GetObject", association.str,
-        std::array<const char*, 10>{
+        std::array<const char*, 11>{
             "xyz.openbmc_project.Inventory.Item.PowerSupply",
             "xyz.openbmc_project.Inventory.Item.Accelerator",
             "xyz.openbmc_project.Inventory.Item.PCIeDevice",
@@ -1317,7 +1688,8 @@ inline static void getRelatedItemsOther(
             "xyz.openbmc_project.Inventory.Item.Board",
             "xyz.openbmc_project.Inventory.Item.Chassis",
             "xyz.openbmc_project.Inventory.Item.StorageController",
-            "xyz.openbmc_project.Inventory.Item.NetworkInterface"});
+            "xyz.openbmc_project.Inventory.Item.NetworkInterface",
+            "xyz.openbmc_project.Inventory.Item.Port"});
 }
 
 /*
@@ -1371,8 +1743,8 @@ inline static void getRelatedItemsOthers(
                 dbus::utility::getProperty<std::vector<std::string>>(
                     "xyz.openbmc_project.ObjectMapper", path.str + "/inventory",
                     "xyz.openbmc_project.Association", "endpoints",
-                    [aResp](const boost::system::error_code& errCodeAssoc,
-                            const std::vector<std::string>& resp) {
+                    [aResp, path](const boost::system::error_code& errCodeAssoc,
+                                  const std::vector<std::string>& resp) {
                         if (errCodeAssoc)
                         {
                             BMCWEB_LOG_DEBUG("error_code = {}, error msg = {}",
@@ -1389,7 +1761,7 @@ inline static void getRelatedItemsOthers(
                             }
                             sdbusplus::object_path associationPath(association);
 
-                            getRelatedItemsOther(aResp, associationPath);
+                            getRelatedItemsOther(aResp, path, associationPath);
                         }
                     });
             }

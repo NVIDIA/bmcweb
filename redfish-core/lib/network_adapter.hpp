@@ -37,6 +37,7 @@
 #include <utils/nvidia_ports_utils.hpp>
 #include <utils/nvidia_utils.hpp>
 #include <utils/pcie_util.hpp>
+#include <utils/port_sfp_utils.hpp>
 #include <utils/port_utils.hpp>
 
 #include <algorithm>
@@ -1191,7 +1192,7 @@ inline void getPortData(
     const std::string& chassisId, const std::string& networkAdapterId,
     const std::string& portId, const std::string& networkAdapterPath)
 {
-    asyncResp->res.jsonValue["@odata.type"] = "#Port.v1_8_0.Port";
+    asyncResp->res.jsonValue["@odata.type"] = "#Port.v1_14_0.Port";
     asyncResp->res.jsonValue["Id"] = portId;
     asyncResp->res.jsonValue["Name"] = "Port";
     asyncResp->res.jsonValue["LinkNetworkTechnology"] = "Ethernet";
@@ -1544,6 +1545,7 @@ inline void getPortDataByAssociation(
             }
 
             redfish::nvidia::populatePortLocationData(asyncResp, sensorPath);
+            redfish::port_sfp_utils::populatePortSFP(asyncResp, sensorPath);
 
             dbus::utility::getProperty<std::vector<std::string>>(
                 "xyz.openbmc_project.ObjectMapper",

@@ -550,6 +550,17 @@ Fields common to all schemas
 - Id
 - Metrics
 - Name
+- SFP
+  - DateCode
+  - Manufacturer
+  - MediumType
+  - PartNumber
+  - SerialNumber
+  - Status
+    - Health
+    - State
+  - Type
+  - Version
 - Status
   - Health
   - State
@@ -1346,6 +1357,7 @@ functions the same like the default implementation under the System resource.
 
 - Description
 - LowestSupportedVersion
+- Manufacturer
 - `RelatedItem@odata.count`
 - RelatedItem
 - Status
