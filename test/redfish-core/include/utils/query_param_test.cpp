@@ -6,6 +6,7 @@
 #include "async_resp.hpp"
 #include "error_message_utils.hpp"
 #include "error_messages.hpp"
+#include "filter_expr_printer.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "sessions.hpp"
@@ -152,6 +153,37 @@ TEST(Delegate, SkipPositive)
     Query delegated = delegate(capabilities, query);
     EXPECT_EQ(delegated.skip, 42);
     EXPECT_EQ(query.skip, 0);
+}
+
+// With $filter, paging must stay in the query so it runs after the filter.
+TEST(Delegate, TopWithFilterNotDelegated)
+{
+    Query query{
+        .top = 42,
+        .filter = parseFilter("Count gt 2"),
+    };
+    ASSERT_TRUE(query.filter.has_value());
+    QueryCapabilities capabilities{
+        .canDelegateTop = true,
+    };
+    Query delegated = delegate(capabilities, query);
+    EXPECT_EQ(delegated.top, std::nullopt);
+    EXPECT_EQ(query.top, 42);
+}
+
+TEST(Delegate, SkipWithFilterNotDelegated)
+{
+    Query query{
+        .skip = 42,
+        .filter = parseFilter("Count gt 2"),
+    };
+    ASSERT_TRUE(query.filter.has_value());
+    QueryCapabilities capabilities{
+        .canDelegateSkip = true,
+    };
+    Query delegated = delegate(capabilities, query);
+    EXPECT_EQ(delegated.skip, std::nullopt);
+    EXPECT_EQ(query.skip, 42);
 }
 
 TEST(FormatQueryForExpand, NoSubQueryWhenQueryIsEmpty)
@@ -1541,6 +1573,70 @@ TEST(MultiAsyncResp, SubrequestsReuseResolvedSessionPrivileges)
     EXPECT_EQ(user->res.result(), boost::beast::http::status::forbidden);
     EXPECT_FALSE(user->res.jsonValue["Admin"].contains("Name"));
     EXPECT_EQ(user->res.jsonValue["Public"]["Name"], "public");
+}
+
+// $filter must run before $skip/$top so paging works on the filtered
+// collection and Members@odata.count stays the filtered total.
+TEST(ProcessAllParams, FilterRunsBeforeTopAndSkip)
+{
+    crow::App app;
+    crow::Request req;
+    crow::Response res;
+    res.jsonValue = R"({
+        "Members@odata.count": 6,
+        "Members": [{"Count": 1}, {"Count": 2}, {"Count": 3},
+                    {"Count": 4}, {"Count": 5}, {"Count": 6}]
+    })"_json;
+
+    // "Count gt 2" leaves 3,4,5,6; $skip=1 and $top=2 then select 4,5.
+    Query query{.skip = 1, .top = 2, .filter = parseFilter("Count gt 2")};
+    EXPECT_TRUE(query.filter.has_value());
+    Query delegated;
+
+    bool called = false;
+    std::function<void(crow::Response&)> handler = [&called](crow::Response&) {
+        called = true;
+    };
+    processAllParams(app, query, delegated, handler, res, req, nullptr);
+
+    EXPECT_TRUE(called);
+    EXPECT_EQ(res.jsonValue["Members"], R"([{"Count": 4}, {"Count": 5}])"_json);
+    EXPECT_EQ(res.jsonValue["Members@odata.count"], 4);
+}
+
+// A handler that can delegate $top/$skip must not page before $filter runs.
+// delegate() keeps the paging in the query when $filter is present, so the
+// handler returns the whole collection and processAllParams() filters first.
+TEST(ProcessAllParams, FilterWithDelegatedPaging)
+{
+    crow::App app;
+    crow::Request req;
+    crow::Response res;
+    res.jsonValue = R"({
+        "Members@odata.count": 6,
+        "Members": [{"Count": 1}, {"Count": 2}, {"Count": 3},
+                    {"Count": 4}, {"Count": 5}, {"Count": 6}]
+    })"_json;
+
+    Query query{.skip = 1, .top = 2, .filter = parseFilter("Count gt 2")};
+    ASSERT_TRUE(query.filter.has_value());
+    QueryCapabilities capabilities{
+        .canDelegateTop = true,
+        .canDelegateSkip = true,
+    };
+    Query delegated = delegate(capabilities, query);
+    EXPECT_EQ(delegated.top, std::nullopt);
+    EXPECT_EQ(delegated.skip, std::nullopt);
+
+    bool called = false;
+    std::function<void(crow::Response&)> handler = [&called](crow::Response&) {
+        called = true;
+    };
+    processAllParams(app, query, delegated, handler, res, req, nullptr);
+
+    EXPECT_TRUE(called);
+    EXPECT_EQ(res.jsonValue["Members"], R"([{"Count": 4}, {"Count": 5}])"_json);
+    EXPECT_EQ(res.jsonValue["Members@odata.count"], 4);
 }
 
 } // namespace

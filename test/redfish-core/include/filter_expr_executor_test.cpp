@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -38,6 +40,77 @@ static void filterFalse(std::string_view filterExpr, nlohmann::json json)
     EXPECT_EQ(json["Members"].size(), 1);
     EXPECT_TRUE(applyFilterToCollection(json, *ast));
     EXPECT_EQ(json["Members"].size(), 0);
+}
+
+static size_t filteredCount(std::string_view filterExpr, nlohmann::json json,
+                            size_t expectedMembers)
+{
+    std::optional<filter_ast::LogicalAnd> ast = parseFilter(filterExpr);
+    EXPECT_TRUE(ast);
+    if (!ast)
+    {
+        return 0;
+    }
+    EXPECT_TRUE(applyFilterToCollection(json, *ast));
+    EXPECT_EQ(json["Members"].size(), expectedMembers);
+    const int64_t count = json["Members@odata.count"].get<int64_t>();
+    EXPECT_GE(count, 0);
+    return count >= 0 ? static_cast<size_t>(count) : 0;
+}
+
+TEST(FilterParser, MembersCountUpdated)
+{
+    const nlohmann::json members = R"({
+        "Members@odata.count": 3,
+        "Members": [{"Count": 1}, {"Count": 2}, {"Count": 3}]
+    })"_json;
+    // All match, some match, none match
+    EXPECT_EQ(filteredCount("Count ge 1", members, 3), 3);
+    EXPECT_EQ(filteredCount("Count gt 1", members, 2), 2);
+    EXPECT_EQ(filteredCount("Count gt 2", members, 1), 1);
+    EXPECT_EQ(filteredCount("Count gt 3", members, 0), 0);
+}
+
+TEST(FilterParser, MembersCountNotInvented)
+{
+    nlohmann::json members = R"({"Members": [{"Count": 1}]})"_json;
+    std::optional<filter_ast::LogicalAnd> ast = parseFilter("Count gt 5");
+    EXPECT_TRUE(ast);
+    if (!ast)
+    {
+        return;
+    }
+    EXPECT_TRUE(applyFilterToCollection(members, *ast));
+    EXPECT_FALSE(members.contains("Members@odata.count"));
+}
+
+TEST(FilterParser, MembersCountKeptWhenAlreadyPaged)
+{
+    // Handler paged the collection itself: count is the full total, Members
+    // is only one page. The filtered page size must not replace the total.
+    const nlohmann::json members = R"({
+        "Members@odata.count": 10,
+        "Members": [{"Count": 1}, {"Count": 2}, {"Count": 3}]
+    })"_json;
+    EXPECT_EQ(filteredCount("Count gt 1", members, 2), 10);
+    EXPECT_EQ(filteredCount("Count gt 3", members, 0), 10);
+}
+
+TEST(FilterParser, MembersCountKeptWhenNegative)
+{
+    nlohmann::json members = R"({
+        "Members@odata.count": -1,
+        "Members": [{"Count": 1}, {"Count": 2}, {"Count": 3}]
+    })"_json;
+    std::optional<filter_ast::LogicalAnd> ast = parseFilter("Count gt 1");
+    EXPECT_TRUE(ast);
+    if (!ast)
+    {
+        return;
+    }
+    EXPECT_TRUE(applyFilterToCollection(members, *ast));
+    EXPECT_EQ(members["Members"].size(), 2);
+    EXPECT_EQ(members["Members@odata.count"].get<int64_t>(), -1);
 }
 
 TEST(FilterParser, Integers)

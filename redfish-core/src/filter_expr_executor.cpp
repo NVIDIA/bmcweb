@@ -434,6 +434,7 @@ bool applyFilterToCollection(nlohmann::json& body,
         return false;
     }
 
+    const size_t sizeBefore = memberArr->size();
     json::array_t::iterator it = memberArr->begin();
     size_t index = 0;
     while (it != memberArr->end())
@@ -447,6 +448,16 @@ bool applyFilterToCollection(nlohmann::json& body,
         }
         it++;
         index++;
+    }
+
+    json::object_t::iterator count = obj->find("Members@odata.count");
+    if (count != obj->end() && count->second.is_number_integer())
+    {
+        const int64_t total = count->second.get<int64_t>();
+        if (total >= 0 && static_cast<size_t>(total) == sizeBefore)
+        {
+            count->second = memberArr->size();
+        }
     }
 
     return true;

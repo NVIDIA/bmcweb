@@ -239,15 +239,20 @@ inline Query delegate(const QueryCapabilities& queryCapabilities, Query& query)
         }
     }
 
+    // $filter runs in processAllParams() after the handler has built the
+    // collection, and it must run before $skip/$top. Delegating paging with a
+    // $filter would let the handler page first, so keep $top/$skip in |query|.
+    const bool canDelegatePaging = !query.filter;
+
     // delegate top
-    if (query.top && queryCapabilities.canDelegateTop)
+    if (query.top && queryCapabilities.canDelegateTop && canDelegatePaging)
     {
         delegated.top = query.top;
         query.top = std::nullopt;
     }
 
     // delegate skip
-    if (query.skip && queryCapabilities.canDelegateSkip)
+    if (query.skip && queryCapabilities.canDelegateSkip && canDelegatePaging)
     {
         delegated.skip = query.skip;
         query.skip = 0;
@@ -1463,6 +1468,11 @@ inline void processAllParams(
         return;
     }
 
+    if (query.filter && query.expandType == ExpandType::None)
+    {
+        applyFilterToCollection(intermediateResponse.jsonValue, *query.filter);
+    }
+
     if (query.top || query.skip)
     {
         processTopAndSkip(query, intermediateResponse);
@@ -1478,11 +1488,6 @@ inline void processAllParams(
         auto multi = std::make_shared<MultiAsyncResp>(app, asyncResp);
         multi->startQuery(query, delegated, req, expandContext);
         return;
-    }
-
-    if (query.filter)
-    {
-        applyFilterToCollection(intermediateResponse.jsonValue, *query.filter);
     }
 
     // According to Redfish Spec Section 7.3.1, $select is the last
