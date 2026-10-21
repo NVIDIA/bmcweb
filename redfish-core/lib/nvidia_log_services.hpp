@@ -872,7 +872,9 @@ inline void extendDumpEntryWithCPERProperties(
 }
 
 // Reads Dump.Entry.BMC AdditionalTypeName; empty when unset or feature off.
+// A non-string value is a D-Bus type mismatch and sets a 500 on asyncResp.
 inline std::string readBmcDumpAdditionalTypeName(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const dbus::utility::ManagedObjectType::value_type& object)
 {
     if constexpr (!BMCWEB_VHMC_HOST)
@@ -897,6 +899,9 @@ inline std::string readBmcDumpAdditionalTypeName(
                     std::get_if<std::string>(&propertyMap.second);
                 if (value == nullptr)
                 {
+                    BMCWEB_LOG_ERROR("{}: AdditionalTypeName is not a string",
+                                     object.first.str);
+                    messages::internalError(asyncResp->res);
                     return {};
                 }
                 // Enum arrives fully qualified; keep the leaf. None = unset.

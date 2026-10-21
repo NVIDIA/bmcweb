@@ -507,7 +507,8 @@ inline void getDumpEntryCollection(
                 {
                     // NVIDIA code starts here
                     setBmcDumpDiagnosticFields(
-                        thisEntry, readBmcDumpAdditionalTypeName(object));
+                        thisEntry,
+                        readBmcDumpAdditionalTypeName(asyncResp, object));
                     // NVIDIA code ends here
                     thisEntry["AdditionalDataURI"] =
                         entriesPath + entryID + "/attachment";
@@ -684,7 +685,7 @@ inline void getDumpEntryById(
                     // NVIDIA code starts here
                     setBmcDumpDiagnosticFields(
                         asyncResp->res.jsonValue,
-                        readBmcDumpAdditionalTypeName(objectPath));
+                        readBmcDumpAdditionalTypeName(asyncResp, objectPath));
                     // NVIDIA code ends here
                     asyncResp->res.jsonValue["AdditionalDataURI"] =
                         entriesPath + entryID + "/attachment";
