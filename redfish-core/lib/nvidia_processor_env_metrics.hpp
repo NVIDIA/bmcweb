@@ -23,6 +23,7 @@
 #include "registries/privilege_registry.hpp"
 #include "str_utility.hpp"
 #include "utils/chassis_utils.hpp"
+#include "utils/nvidia_processor_utils.hpp"
 
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/verb.hpp>
@@ -44,6 +45,67 @@ namespace redfish
 // Map of service name to list of interfaces
 using MapperServiceMap =
     std::vector<std::pair<std::string, std::vector<std::string>>>;
+
+// PATCH handler of a GPU EnvironmentMetrics resource.
+inline void handleProcessorEnvironmentMetricsPatch(
+    App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& systemName, const std::string& processorId)
+{
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+    if (systemName != BMCWEB_REDFISH_SYSTEM_URI_NAME)
+    {
+        messages::resourceNotFound(asyncResp->res, "ComputerSystem",
+                                   systemName);
+        return;
+    }
+    redfish::nvidia_processor_utils::EnvironmentMetricsPatch patch;
+    if (!redfish::nvidia_processor_utils::readEnvironmentMetricsPatch(
+            req, asyncResp->res, patch))
+    {
+        return;
+    }
+    if constexpr (BMCWEB_NVIDIA_OEM_PROPERTIES)
+    {
+        // update Edpp Setpoint
+        if (patch.edppSetPoint)
+        {
+            redfish::processor_utils::getProcessorObject(
+                asyncResp, processorId,
+                std::bind_front(
+                    redfish::nvidia_env_utils::handleProcessorEdppObject,
+                    *patch.edppSetPoint,
+                    patch.edppPersistency.value_or(false)));
+        }
+        if (patch.basePowerWattsSetPoint)
+        {
+            redfish::nvidia_env_utils::patchBasePowerWatts(
+                asyncResp, processorId, *patch.basePowerWattsSetPoint,
+                patch.basePowerWattsPersistency.value_or(false));
+        }
+    }
+
+    // Update power limit
+    if (patch.powerLimitSetPoint)
+    {
+        const int setPoint = *patch.powerLimitSetPoint;
+        const std::array<std::string_view, 2> interfacesList = {
+            "xyz.openbmc_project.Inventory.Item.Cpu",
+            "xyz.openbmc_project.Inventory.Item.Accelerator"};
+
+        const bool persistency = patch.powerLimitPersistency.value_or(false);
+
+        dbus::utility::getSubTree(
+            "/xyz/openbmc_project/inventory", 0, interfacesList,
+            std::bind_front(
+                redfish::nvidia_env_utils::handleProcessorPowerLimitSubtree,
+                asyncResp, processorId, setPoint, persistency));
+    }
+}
+
 inline void requestRoutesProcessorEnvironmentMetrics(App& app)
 {
     BMCWEB_ROUTE(
@@ -84,245 +146,8 @@ inline void requestRoutesProcessorEnvironmentMetrics(App& app)
     BMCWEB_ROUTE(
         app, "/redfish/v1/Systems/<str>/Processors/<str>/EnvironmentMetrics/")
         .privileges(redfish::privileges::patchProcessor)
-        .methods(
-            boost::beast::http::verb::
-                patch)([&app](
-                           const crow::Request& req,
-                           const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-                           const std::string& systemName,
-                           const std::string& processorId) {
-            if (!redfish::setUpRedfishRoute(app, req, asyncResp))
-            {
-                return;
-            }
-            if (systemName != BMCWEB_REDFISH_SYSTEM_URI_NAME)
-            {
-                messages::resourceNotFound(asyncResp->res, "ComputerSystem",
-                                           systemName);
-                return;
-            }
-            std::optional<nlohmann::json> powerLimit;
-            std::optional<nlohmann::json> oemObject;
-            std::optional<bool> powerLimitPersistency;
-
-            // Read json request
-            if (!json_util::readJsonAction(req, asyncResp->res,
-                                           "PowerLimitWatts", powerLimit, "Oem",
-                                           oemObject))
-            {
-                return;
-            }
-            if constexpr (BMCWEB_NVIDIA_OEM_PROPERTIES)
-            {
-                // update Edpp Setpoint
-                if (std::optional<nlohmann::json> oemNvidiaObject;
-                    oemObject && json_util::readJson(*oemObject, asyncResp->res,
-                                                     "Nvidia", oemNvidiaObject))
-                {
-                    if (std::optional<nlohmann::json> edppObject,
-                        basePowerWatts;
-                        oemNvidiaObject &&
-                        json_util::readJson(
-                            *oemNvidiaObject, asyncResp->res, "EDPpPercent",
-                            edppObject, "PowerLimitPersistency",
-                            powerLimitPersistency, "GPUBasePowerWatts",
-                            basePowerWatts))
-                    {
-                        if (edppObject)
-                        {
-                            std::optional<size_t> setPoint;
-                            std::optional<bool> persistency;
-
-                            if (!json_util::readJson(
-                                    *edppObject, asyncResp->res, "SetPoint",
-                                    setPoint, "Persistency", persistency))
-                            {
-                                BMCWEB_LOG_ERROR(
-                                    "Cannot read values from Edpp tag");
-                                return;
-                            }
-
-                            if (setPoint && persistency)
-                            {
-                                redfish::processor_utils::getProcessorObject(
-                                    asyncResp, processorId,
-                                    [setPoint, persistency](
-                                        const std::shared_ptr<
-                                            bmcweb::AsyncResp>& lambdaAsyncResp,
-                                        const std::string& lambdaProcessorId,
-                                        const std::string& objectPath,
-                                        const MapperServiceMap& serviceMap,
-                                        [[maybe_unused]] const std::string&
-                                            deviceType) {
-                                        redfish::nvidia_env_utils::
-                                            patchEdppSetPoint(
-                                                lambdaAsyncResp,
-                                                lambdaProcessorId, *setPoint,
-                                                *persistency, objectPath,
-                                                serviceMap);
-                                    });
-                            }
-                            else if (setPoint)
-                            {
-                                redfish::processor_utils::getProcessorObject(
-                                    asyncResp, processorId,
-                                    [setPoint](
-                                        const std::shared_ptr<
-                                            bmcweb::AsyncResp>& lambdaAsyncResp,
-                                        const std::string& lambdaProcessorId,
-                                        const std::string& objectPath,
-                                        const MapperServiceMap& serviceMap,
-                                        [[maybe_unused]] const std::string&
-                                            deviceType) {
-                                        redfish::nvidia_env_utils::
-                                            patchEdppSetPoint(
-                                                lambdaAsyncResp,
-                                                lambdaProcessorId, *setPoint,
-                                                false, objectPath, serviceMap);
-                                    });
-                            }
-                        }
-                        if (basePowerWatts)
-                        {
-                            std::optional<uint32_t> basePowerWattsValue;
-                            std::optional<bool> persistency;
-                            if (json_util::readJson(*basePowerWatts,
-                                                    asyncResp->res, "SetPoint",
-                                                    basePowerWattsValue,
-                                                    "Persistency", persistency))
-                            {
-                                redfish::nvidia_env_utils::patchBasePowerWatts(
-                                    asyncResp, processorId,
-                                    *basePowerWattsValue,
-                                    persistency.value_or(false));
-                            }
-                            else
-                            {
-                                BMCWEB_LOG_ERROR(
-                                    "Cannot read values from BasePowerWatts tag");
-                                messages::internalError(asyncResp->res);
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Update power limit
-            if (powerLimit)
-            {
-                std::optional<int> setPoint;
-                if (json_util::readJson(*powerLimit, asyncResp->res, "SetPoint",
-                                        setPoint))
-                {
-                    const std::array<std::string_view, 2> interfacesList = {
-                        "xyz.openbmc_project.Inventory.Item.Cpu",
-                        "xyz.openbmc_project.Inventory.Item.Accelerator"};
-
-                    bool persistency = false;
-                    if (powerLimitPersistency)
-                    {
-                        persistency = *powerLimitPersistency;
-                    }
-
-                    dbus::utility::getSubTree(
-                        "/xyz/openbmc_project/inventory", 0, interfacesList,
-                        [asyncResp, processorId, setPoint, persistency](
-                            const boost::system::error_code& ec,
-                            const dbus::utility::GetSubTreeType& subtree) {
-                            if (ec)
-                            {
-                                messages::internalError(asyncResp->res);
-                                return;
-                            }
-
-                            // Iterate over all retrieved ObjectPaths.
-                            for (const std::pair<
-                                     std::string,
-                                     std::vector<
-                                         std::pair<std::string,
-                                                   std::vector<std::string>>>>&
-                                     object : subtree)
-                            {
-                                const std::string& path = object.first;
-                                const std::vector<std::pair<
-                                    std::string, std::vector<std::string>>>&
-                                    connectionNames = object.second;
-
-                                sdbusplus::object_path objPath(path);
-                                if (objPath.filename() != processorId)
-                                {
-                                    continue;
-                                }
-
-                                if (connectionNames.empty())
-                                {
-                                    BMCWEB_LOG_ERROR("Got 0 Connection names");
-                                    continue;
-                                }
-                                const std::vector<std::string>&
-                                    lambdaInterfaces =
-                                        connectionNames[0].second;
-
-                                if (std::ranges::find(
-                                        lambdaInterfaces,
-
-                                        "xyz.openbmc_project.Inventory.Item.Accelerator") !=
-                                    lambdaInterfaces.end())
-                                {
-                                    std::string resourceType = "Processors";
-                                    redfish::nvidia_env_utils::patchPowerLimit(
-                                        asyncResp, processorId, *setPoint,
-                                        objPath, resourceType, persistency);
-                                }
-                                else if (
-                                    std::ranges::find(
-                                        lambdaInterfaces,
-
-                                        "xyz.openbmc_project.Inventory.Item.Cpu") !=
-                                    lambdaInterfaces.end())
-                                {
-                                    dbus::utility::getProperty<
-                                        std::vector<std::string>>(
-                                        "xyz.openbmc_project.ObjectMapper",
-                                        path + "/power_controls",
-                                        "xyz.openbmc_project.Association",
-                                        "endpoints",
-                                        [asyncResp, processorId, setPoint](
-                                            const boost::system::error_code&
-                                                ec1,
-                                            const std::vector<std::string>&
-                                                resp) {
-                                            if (ec1)
-                                            {
-                                                messages::internalError(
-                                                    asyncResp->res);
-                                                return;
-                                            }
-                                            for (const std::string& ctrlPath :
-                                                 resp)
-                                            {
-                                                std::string resourceType =
-                                                    "Cpu";
-                                                redfish::nvidia_env_utils::
-                                                    patchPowerLimit(
-                                                        asyncResp, processorId,
-                                                        *setPoint, ctrlPath,
-                                                        resourceType);
-                                            }
-                                        });
-                                    return;
-                                }
-                                return;
-                            }
-
-                            messages::resourceNotFound(
-                                asyncResp->res, "#Processor.v1_20_0.Processor",
-                                processorId);
-                        });
-                }
-            }
-        });
+        .methods(boost::beast::http::verb::patch)(std::bind_front(
+            handleProcessorEnvironmentMetricsPatch, std::ref(app)));
 }
 
 inline void requestRoutesEdppReset(App& app)

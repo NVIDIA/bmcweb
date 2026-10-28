@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -3117,6 +3119,44 @@ inline void patchAdaptiveTGPMode(
     nvidia_async_operation_utils::patch(
         resp, *inventoryService, cpuObjectPath, "com.nvidia.AdaptiveTGPMode",
         "AdaptiveTGPModeEnabled", adaptiveTGPMode);
+}
+
+// Members of a PATCH on a GPU EnvironmentMetrics resource, read in one pass.
+struct EnvironmentMetricsPatch
+{
+    std::optional<int> powerLimitSetPoint;
+    std::optional<bool> powerLimitPersistency;
+    std::optional<size_t> edppSetPoint;
+    std::optional<bool> edppPersistency;
+    std::optional<uint32_t> basePowerWattsSetPoint;
+    std::optional<bool> basePowerWattsPersistency;
+};
+
+// Parses the PATCH body. GPUBasePowerWatts needs a SetPoint whenever
+// Persistency is given. On failure the specific Redfish error is left in res
+// and false is returned.
+inline bool readEnvironmentMetricsPatch(const crow::Request& req,
+                                        crow::Response& res,
+                                        EnvironmentMetricsPatch& patch)
+{
+    if (!json_util::readJsonAction(
+            req, res, "PowerLimitWatts/SetPoint", patch.powerLimitSetPoint,
+            "Oem/Nvidia/PowerLimitPersistency", patch.powerLimitPersistency,
+            "Oem/Nvidia/EDPpPercent/SetPoint", patch.edppSetPoint,
+            "Oem/Nvidia/EDPpPercent/Persistency", patch.edppPersistency,
+            "Oem/Nvidia/GPUBasePowerWatts/SetPoint",
+            patch.basePowerWattsSetPoint,
+            "Oem/Nvidia/GPUBasePowerWatts/Persistency",
+            patch.basePowerWattsPersistency))
+    {
+        return false;
+    }
+    if (patch.basePowerWattsPersistency && !patch.basePowerWattsSetPoint)
+    {
+        messages::propertyMissing(res, "SetPoint");
+        return false;
+    }
+    return true;
 }
 
 } // namespace nvidia_processor_utils
