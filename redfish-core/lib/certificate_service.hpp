@@ -523,7 +523,8 @@ inline void handleError(const std::string_view dbusErrorName,
         messages::propertyValueIncorrect(asyncResp->res, "Certificate",
                                          certificate);
     }
-    else if (handleNvidiaCertError(dbusErrorName, reason, asyncResp))
+    else if (nvidia::handleNvidiaCertError(dbusErrorName, certificate,
+                                           reason, asyncResp))
     {
         // handled Nvidia errors
     }
