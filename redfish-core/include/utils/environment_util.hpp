@@ -18,12 +18,17 @@
 #include "chassis_utils.hpp"
 #include "dbus_utility.hpp"
 #include "str_utility.hpp"
+#include "utils/json_utils.hpp"
 #include "utils/nvidia_async_call_utils.hpp"
 #include "utils/nvidia_async_set_callbacks.hpp"
+
+#include <asm-generic/errno.h>
 
 #include <boost/container/flat_map.hpp>
 #include <boost/url/format.hpp>
 
+#include <algorithm>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1521,6 +1526,154 @@ inline void patchPowerLimit(const std::shared_ptr<bmcweb::AsyncResp>& resp,
         powerCapInterfaces);
 }
 
+/**
+ * @brief Applies the EDPp setpoint to a processor found by getProcessorObject.
+ *
+ * Adapts patchEdppSetPoint to the getProcessorObject handler signature.
+ */
+inline void handleProcessorEdppObject(
+    const size_t setPoint, const bool persistency,
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& processorId, const std::string& objectPath,
+    const MapperServiceMap& serviceMap,
+    [[maybe_unused]] const std::string& deviceType)
+{
+    patchEdppSetPoint(resp, processorId, setPoint, persistency, objectPath,
+                      serviceMap);
+}
+
+/**
+ * @brief Applies the power limit to every power control of a CPU.
+ *
+ * @param[in,out]   resp        Async HTTP response.
+ * @param[in]       processorId Processor Id.
+ * @param[in]       setPoint    New power limit to apply.
+ * @param[in]       ec          Result of the power_controls association read.
+ * @param[in]       ctrlPaths   Power control objects of the CPU.
+ */
+inline void handleCpuPowerControls(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& processorId, const int setPoint,
+    const boost::system::error_code& ec,
+    const std::vector<std::string>& ctrlPaths)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Failed to get power controls of {}: {}", processorId,
+                         ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+    for (const std::string& ctrlPath : ctrlPaths)
+    {
+        patchPowerLimit(resp, processorId, setPoint, ctrlPath, "Cpu");
+    }
+}
+
+/**
+ * @brief Applies the power limit to the CPU or accelerator named by
+ * processorId.
+ *
+ * @param[in,out]   resp        Async HTTP response.
+ * @param[in]       processorId Processor Id.
+ * @param[in]       setPoint    New power limit to apply.
+ * @param[in]       persistency Whether the limit survives a reset.
+ * @param[in]       ec          Result of the inventory subtree read.
+ * @param[in]       subtree     Inventory objects implementing the CPU or
+ *                              Accelerator interface.
+ */
+inline void handleProcessorPowerLimitSubtree(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& processorId, const int setPoint, const bool persistency,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetSubTreeResponse& subtree)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Failed to get processors for power limit: {}",
+                         ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+
+    for (const auto& [path, connectionNames] : subtree)
+    {
+        const sdbusplus::message::object_path objPath(path);
+        if (objPath.filename() != processorId)
+        {
+            continue;
+        }
+
+        if (connectionNames.empty())
+        {
+            BMCWEB_LOG_ERROR("Got 0 Connection names");
+            continue;
+        }
+        const std::vector<std::string>& interfaces = connectionNames[0].second;
+
+        if (std::find(interfaces.begin(), interfaces.end(),
+                      "xyz.openbmc_project.Inventory.Item.Accelerator") !=
+            interfaces.end())
+        {
+            patchPowerLimit(resp, processorId, setPoint, objPath, "Processors",
+                            persistency);
+        }
+        else if (std::find(interfaces.begin(), interfaces.end(),
+                           "xyz.openbmc_project.Inventory.Item.Cpu") !=
+                 interfaces.end())
+        {
+            dbus::utility::getProperty<std::vector<std::string>>(
+                "xyz.openbmc_project.ObjectMapper", path + "/power_controls",
+                "xyz.openbmc_project.Association", "endpoints",
+                std::bind_front(handleCpuPowerControls, resp, processorId,
+                                setPoint));
+        }
+        return;
+    }
+
+    messages::resourceNotFound(resp->res, "#Processor.v1_20_0.Processor",
+                               processorId);
+}
+
+inline void handleBasePowerWattsObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& basePowerWattPath, const std::string& resourceId,
+    const uint32_t basePowerWatts, const bool persistency,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR(
+            "Failed to patch base power watts: {} for resourceId: {}",
+            ec.message(), resourceId);
+        messages::resourceNotFound(resp->res, "#Processor.v1_20_0.Processor",
+                                   resourceId);
+        return;
+    }
+    for (const auto& [serv, interfaces] : object)
+    {
+        if (std::find(interfaces.begin(), interfaces.end(),
+                      "xyz.openbmc_project.Control.Power.Cap") ==
+            interfaces.end())
+        {
+            continue;
+        }
+
+        BMCWEB_LOG_DEBUG("Performing Patch using Set Async Method Call");
+        std::tuple<bool, uint32_t> reqPowerLimit(persistency, basePowerWatts);
+        nvidia_async_operation_utils::doGenericSetAsyncAndGatherResult(
+            resp, std::chrono::seconds(60), serv, basePowerWattPath,
+            "xyz.openbmc_project.Control.Power.Cap", "PowerCap",
+            std::variant<std::tuple<bool, uint32_t>>(reqPowerLimit),
+            nvidia_async_operation_utils::PatchBasePowerWattsCallback{
+                resp, "SetPoint", std::to_string(basePowerWatts)});
+        return;
+    }
+    messages::resourceNotFound(resp->res, "#Processor.v1_20_0.Processor",
+                               resourceId);
+}
+
 inline void patchBasePowerWattsByService(
     const std::shared_ptr<bmcweb::AsyncResp>& resp,
     const std::string& basePowerWattPath, const std::string& resourceId,
@@ -1533,41 +1686,65 @@ inline void patchBasePowerWattsByService(
         basePowerWattPath,
         std::array<std::string_view, 1>{
             nvidia_async_operation_utils::setAsyncInterfaceName},
-        [resp, basePowerWatts, resourceId, basePowerWattPath,
-         persistency](const boost::system::error_code& ec,
-                      const dbus::utility::MapperGetObject& object) {
-            if (ec)
-            {
-                BMCWEB_LOG_ERROR(
-                    "Failed to patch base power watts: {} for resourceId: {}",
-                    ec.message(), resourceId);
-                messages::resourceNotFound(
-                    resp->res, "#Processor.v1_20_0.Processor", resourceId);
-                return;
-            }
-            for (const auto& [serv, interfaces] : object)
-            {
-                if (std::find(interfaces.begin(), interfaces.end(),
-                              "xyz.openbmc_project.Control.Power.Cap") ==
-                    interfaces.end())
-                {
-                    continue;
-                }
+        std::bind_front(handleBasePowerWattsObject, resp, basePowerWattPath,
+                        resourceId, basePowerWatts, persistency));
+}
 
-                BMCWEB_LOG_DEBUG(
-                    "Performing Patch using Set Async Method Call");
-                std::tuple<bool, uint32_t> reqPowerLimit(persistency,
-                                                         basePowerWatts);
-                nvidia_async_operation_utils::doGenericSetAsyncAndGatherResult(
-                    resp, std::chrono::seconds(60), serv, basePowerWattPath,
-                    "xyz.openbmc_project.Control.Power.Cap", "PowerCap",
-                    std::variant<std::tuple<bool, uint32_t>>(reqPowerLimit),
-                    nvidia_async_operation_utils::PatchBasePowerWattsCallback{
-                        resp});
+inline void handleBasePowerWattsEndpoints(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& resourceId, const uint32_t basePowerWatts,
+    const bool persistency, const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    // The mapper hosts no association until it has an endpoint.
+    if (ec && ec.value() != EBADR)
+    {
+        BMCWEB_LOG_ERROR("Failed to get Base Power Limit for {}: {}",
+                         resourceId, ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+    if (ec || endpoints.empty())
+    {
+        BMCWEB_LOG_DEBUG("No Base Power Limit control for {}", resourceId);
+        messages::resourceNotFound(resp->res, "#Processor.v1_20_0.Processor",
+                                   resourceId);
+        return;
+    }
 
-                break;
-            }
-        });
+    // GET reports only the first control, so PATCH writes only that one.
+    patchBasePowerWattsByService(resp, endpoints.front(), resourceId,
+                                 basePowerWatts, persistency);
+}
+
+inline void handleBasePowerWattsSubtree(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& resourceId, const uint32_t basePowerWatts,
+    const bool persistency, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetSubTreeResponse& subtree)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_DEBUG("Failed to patch base power watts: {}", ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+
+    for (const auto& [path, object] : subtree)
+    {
+        if (sdbusplus::message::object_path(path).filename() != resourceId)
+        {
+            continue;
+        }
+
+        dbus::utility::getAssociationEndPoints(
+            path + "/Base_Power_Limit",
+            std::bind_front(handleBasePowerWattsEndpoints, resp, resourceId,
+                            basePowerWatts, persistency));
+        return;
+    }
+    messages::resourceNotFound(resp->res, "#Processor.v1_20_0.Processor",
+                               resourceId);
 }
 
 inline void patchBasePowerWatts(const std::shared_ptr<bmcweb::AsyncResp>& resp,
@@ -1582,46 +1759,8 @@ inline void patchBasePowerWatts(const std::shared_ptr<bmcweb::AsyncResp>& resp,
         "com.nvidia.GPMMetrics"};
     dbus::utility::getSubTree(
         "/xyz/openbmc_project/inventory", 0, processorInterfaces,
-        [resp, resourceId, basePowerWatts,
-         persistency](const boost::system::error_code& ec,
-                      const dbus::utility::MapperGetSubTreeResponse& subtree) {
-            if (ec)
-            {
-                BMCWEB_LOG_DEBUG("Failed to patch base power watts: {}",
-                                 ec.message());
-                messages::internalError(resp->res);
-                return;
-            }
-
-            for (const auto& [path, object] : subtree)
-            {
-                if (!path.ends_with(resourceId))
-                {
-                    continue;
-                }
-
-                dbus::utility::getAssociationEndPoints(
-                    path + "/Base_Power_Limit",
-                    [resp, resourceId, basePowerWatts, persistency](
-                        const boost::system::error_code& e,
-                        const dbus::utility::MapperEndPoints& endpoints) {
-                        if (e)
-                        {
-                            BMCWEB_LOG_DEBUG(
-                                "Failed to get Base Power Limit: {}",
-                                e.message());
-                            return;
-                        }
-
-                        for (const auto& basePowerWattPath : endpoints)
-                        {
-                            patchBasePowerWattsByService(
-                                resp, basePowerWattPath, resourceId,
-                                basePowerWatts, persistency);
-                        }
-                    });
-            }
-        });
+        std::bind_front(handleBasePowerWattsSubtree, resp, resourceId,
+                        basePowerWatts, persistency));
 }
 
 inline void getSensorDataByService(

@@ -13,6 +13,7 @@
 #include "utils/dbus_utils.hpp"
 
 #include <boost/container/flat_map.hpp>
+#include <boost/url/format.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
 #include <array>
