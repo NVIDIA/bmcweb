@@ -10,13 +10,21 @@
 #include <string>
 #include <string_view>
 
-namespace redfish
+namespace redfish::nvidia
 {
 
 inline bool handleNvidiaCertError(
-    const std::string_view dbusErrorName, const std::string& reason,
+    const std::string_view dbusErrorName, const std::string& certificate,
+    const std::string& reason,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
+    if (dbusErrorName ==
+        "xyz.openbmc_project.Certs.Error.CertificateAlreadyExists")
+    {
+        messages::resourceAlreadyExists(asyncResp->res, "Certificate",
+                                        "CertificateString", certificate);
+        return true;
+    }
     if (dbusErrorName ==
         "xyz.openbmc_project.Certs.Error.CertificateLimitReached")
     {
@@ -32,4 +40,4 @@ inline bool handleNvidiaCertError(
     return false;
 }
 
-} // namespace redfish
+} // namespace redfish::nvidia

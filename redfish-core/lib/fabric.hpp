@@ -4134,67 +4134,68 @@ inline void populatePCIeErrors(
     if (propertyList.receiverErrorCount != nullptr)
     {
         asyncResp->res.jsonValue["RXErrors"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.receiverErrorCount);
     }
     if (propertyList.ceCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["CorrectableErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.ceCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.ceCount);
     }
     if (propertyList.nonfeCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["NonFatalErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.nonfeCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.nonfeCount);
     }
     if (propertyList.feCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["FatalErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.feCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.feCount);
     }
     if (propertyList.l0ToRecoveryCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["L0ToRecoveryCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.l0ToRecoveryCount);
     }
     if (propertyList.replayCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["ReplayCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.replayCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.replayCount);
     }
     if (propertyList.replayRolloverCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["ReplayRolloverCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.replayRolloverCount);
     }
     if (propertyList.nakSentCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["NAKSentCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.nakSentCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.nakSentCount);
     }
     if (propertyList.nakReceivedCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["NAKReceivedCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.nakReceivedCount);
     }
     if (propertyList.unsupportedRequestCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["UnsupportedRequestCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.unsupportedRequestCount);
     }
     if (propertyList.badTLPCount != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["BadTLPCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.badTLPCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(*propertyList.badTLPCount);
     }
     if (propertyList.fcTimeoutErrors != nullptr)
     {
         asyncResp->res.jsonValue["PCIeErrors"]["FlowControlTimeoutErrors"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.fcTimeoutErrors);
+            ::nvidia::nsm_utils::tryConvertToInt64(
+                *propertyList.fcTimeoutErrors);
     }
 }
 
@@ -4354,24 +4355,25 @@ inline void populateOemNvidiaProperties(
     {
         asyncResp->res
             .jsonValue["Oem"]["Nvidia"]["TrainingSequenceErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.trainingSequenceErrorCount);
     }
     if (propertyList.framingErrorCount != nullptr)
     {
         asyncResp->res.jsonValue["Oem"]["Nvidia"]["FramingErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.framingErrorCount);
     }
     if (propertyList.linkDownedCount != nullptr)
     {
         asyncResp->res.jsonValue["Oem"]["Nvidia"]["LinkDownedCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(*propertyList.linkDownedCount);
+            ::nvidia::nsm_utils::tryConvertToInt64(
+                *propertyList.linkDownedCount);
     }
     if (propertyList.dllpCRCErrorCount != nullptr)
     {
         asyncResp->res.jsonValue["Oem"]["Nvidia"]["DLLPCRCErrorCount"] =
-            nvidia::nsm_utils::tryConvertToInt64(
+            ::nvidia::nsm_utils::tryConvertToInt64(
                 *propertyList.dllpCRCErrorCount);
     }
 }
