@@ -103,6 +103,9 @@ const std::string processorPrefixDbus =
 const std::string processorPrefix = std::format(
     "/redfish/v1/Systems/{}/Processors/", BMCWEB_REDFISH_SYSTEM_URI_NAME);
 
+const std::string acceleratorPrefixDbus =
+    "/xyz/openbmc_project/inventory/system/accelerator/";
+
 // All the Processor Devices follows pattern:
 
 // "/xyz/openbmc_project/software/HGX_FW_FPGA_0"
@@ -186,6 +189,7 @@ inline static const std::unordered_map<std::string, std::string>
         {chassisPrefixDbus, chassisPrefix},
         {fabricsPrefixDbus, fabricsPrefix},
         {processorPrefixDbus, processorPrefix},
+        {acceleratorPrefixDbus, processorPrefix},
         {memoryPrefixDbus, memoryPrefix},
         {softwarePrefixDbus, firmwarePrefix},
         {sensorSubTree, chassisPrefix},
