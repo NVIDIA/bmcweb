@@ -551,6 +551,47 @@ inline void objectInterfacesToJson(
     BMCWEB_LOG_DEBUG("Added sensor {}", sensorName);
 }
 
+/**
+ * @brief Adds RelatedItem to one member of an efficiently expanded
+ * SensorCollection, as the individual Sensor GET does.
+ *
+ * getRelatedItemData() writes to the root of the response it is given, so
+ * run it against a scratch response and copy the result into the member once
+ * the last callback releases it. The scratch response holds the real
+ * response, so the real response is not sent before the copy.
+ * @param asyncResp   The SensorCollection response.
+ * @param memberId    @odata.id of the expanded member.
+ * @param sensorPath  D-Bus path of the sensor.
+ */
+inline void addExpandedMemberRelatedItem(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& memberId, const std::string& sensorPath)
+{
+    std::shared_ptr<bmcweb::AsyncResp> scratch(
+        new bmcweb::AsyncResp(),
+        // ast-grep-ignore: long-lambda
+        [asyncResp, memberId](bmcweb::AsyncResp* scratchResp) {
+            auto relatedIt = scratchResp->res.jsonValue.find("RelatedItem");
+            nlohmann::json& members = asyncResp->res.jsonValue["Members"];
+            if (relatedIt != scratchResp->res.jsonValue.end() &&
+                members.is_array())
+            {
+                for (nlohmann::json& member : members)
+                {
+                    const std::string* id =
+                        member["@odata.id"].get_ptr<const std::string*>();
+                    if (id != nullptr && *id == memberId)
+                    {
+                        member["RelatedItem"] = std::move(*relatedIt);
+                        break;
+                    }
+                }
+            }
+            std::default_delete<bmcweb::AsyncResp>()(scratchResp);
+        });
+    nvidia_sensor_utils::getRelatedItemData(scratch, sensorPath);
+}
+
 inline void populateFanRedundancy(
     const std::shared_ptr<SensorsAsyncResp>& sensorsAsyncResp)
 {
@@ -2113,6 +2154,27 @@ inline void getSensorData(
                         path += "/";
                         path += sensorName;
                         sensorsAsyncResp->addMetadata(*sensorJson, path);
+
+                        // Same as the individual Sensor GET.
+                        if (sensorsAsyncResp->efficientExpand &&
+                            chassisSubNode ==
+                                sensor_utils::ChassisSubNode::sensorsNode)
+                        {
+                            if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
+                            {
+                                (*sensorJson)["Status"]["Conditions"] =
+                                    nlohmann::json::array();
+                            }
+                            const std::string* memberId =
+                                (*sensorJson)["@odata.id"]
+                                    .get_ptr<const std::string*>();
+                            if (memberId != nullptr)
+                            {
+                                addExpandedMemberRelatedItem(
+                                    sensorsAsyncResp->asyncResp, *memberId,
+                                    path);
+                            }
+                        }
                     }
                 }
                 if (sensorsAsyncResp.use_count() == 1)
