@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright OpenBMC Authors
 #include "utils/sensor_utils.hpp"
 
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -103,6 +104,52 @@ TEST(IsExcerptNode, False)
     EXPECT_FALSE(isExcerptNode(ChassisSubNode::powerNode));
     EXPECT_FALSE(isExcerptNode(ChassisSubNode::thermalNode));
     EXPECT_FALSE(isExcerptNode(ChassisSubNode::unknownNode));
+}
+
+TEST(ObjectPropertiesToJson, FunctionalSensorIsEnabledAndOk)
+{
+    dbus::utility::DBusPropertiesMap properties;
+    properties.emplace_back("Value", 24.5);
+    properties.emplace_back("Functional", true);
+
+    nlohmann::json sensorJson;
+    objectPropertiesToJson("GPU_5_TEMP_0", "temperature",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           nullptr);
+
+    EXPECT_EQ(sensorJson["Status"]["State"], "Enabled");
+    EXPECT_EQ(sensorJson["Status"]["Health"], "OK");
+}
+
+TEST(ObjectPropertiesToJson, NonFunctionalSensorIsAbsentAndCritical)
+{
+    dbus::utility::DBusPropertiesMap properties;
+    properties.emplace_back("Value", std::numeric_limits<double>::quiet_NaN());
+    properties.emplace_back("Functional", false);
+
+    nlohmann::json sensorJson;
+    objectPropertiesToJson("GPU_5_TEMP_0", "temperature",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           nullptr);
+
+    EXPECT_EQ(sensorJson["Status"]["State"], "Absent");
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+}
+
+TEST(ObjectPropertiesToJson, NonFunctionalOverridesWarningAlarm)
+{
+    dbus::utility::DBusPropertiesMap properties;
+    properties.emplace_back("Value", std::numeric_limits<double>::quiet_NaN());
+    properties.emplace_back("WarningAlarmHigh", true);
+    properties.emplace_back("Functional", false);
+
+    nlohmann::json sensorJson;
+    objectPropertiesToJson("GPU_5_TEMP_0", "temperature",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           nullptr);
+
+    EXPECT_EQ(sensorJson["Status"]["State"], "Absent");
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
 }
 
 } // namespace
