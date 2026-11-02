@@ -448,13 +448,12 @@ inline resource::Health getHealth(
     const bool* criticalAlarmLow = nullptr;
     const bool* warningAlarmHigh = nullptr;
     const bool* warningAlarmLow = nullptr;
-    const bool* functional = nullptr;
 
     const bool success = sdbusplus::unpackPropertiesNoThrow(
         dbus_utils::UnpackErrorPrinter(), valuesDict, "CriticalAlarmHigh",
         criticalAlarmHigh, "CriticalAlarmLow", criticalAlarmLow,
         "WarningAlarmHigh", warningAlarmHigh, "WarningAlarmLow",
-        warningAlarmLow, "Functional", functional);
+        warningAlarmLow);
 
     if (success)
     {
@@ -486,16 +485,6 @@ inline resource::Health getHealth(
             (warningAlarmLow != nullptr && *warningAlarmLow))
         {
             return resource::Health::Warning;
-        }
-    }
-
-    if (success)
-    {
-        // Check if sensor is functional
-        if (functional != nullptr && !*functional)
-        {
-            sensorJson["Status"]["State"] = resource::State::Absent;
-            sensorJson["Status"]["Health"] = "Critical";
         }
     }
 
@@ -644,11 +633,12 @@ inline void fillSensorStatus(
     nlohmann::json& sensorJson, InventoryItem* inventoryItem)
 {
     const bool* checkAvailable = nullptr;
+    const bool* functional = nullptr;
     bool available = true;
 
     const bool success = sdbusplus::unpackPropertiesNoThrow(
         dbus_utils::UnpackErrorPrinter(), propertiesDict, "Available",
-        checkAvailable);
+        checkAvailable, "Functional", functional);
     if (!success)
     {
         messages::internalError();
@@ -661,6 +651,16 @@ inline void fillSensorStatus(
     sensorJson["Status"]["State"] = getState(inventoryItem, available);
     sensorJson["Status"]["Health"] =
         getHealth(sensorJson, propertiesDict, inventoryItem);
+
+    if (success)
+    {
+        // Check if sensor is functional
+        if (functional != nullptr && !*functional)
+        {
+            sensorJson["Status"]["State"] = resource::State::Absent;
+            sensorJson["Status"]["Health"] = "Critical";
+        }
+    }
 }
 
 inline physical_context::PhysicalContext dBusSensorPhysicalContextToRedfish(

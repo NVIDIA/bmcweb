@@ -298,6 +298,31 @@ TEST(FillSensorStatus, Success)
     EXPECT_EQ(sensorJson["Status"]["State"],
               resource::State::UnavailableOffline);
     EXPECT_EQ(sensorJson["Status"]["Health"], resource::Health::Warning);
+
+    properties = {
+        {"Functional", true},
+    };
+    sensorJson.clear();
+    fillSensorStatus(properties, sensorJson, nullptr);
+    EXPECT_EQ(sensorJson["Status"]["State"], resource::State::Enabled);
+    EXPECT_EQ(sensorJson["Status"]["Health"], resource::Health::OK);
+
+    properties = {
+        {"Functional", false},
+    };
+    sensorJson.clear();
+    fillSensorStatus(properties, sensorJson, nullptr);
+    EXPECT_EQ(sensorJson["Status"]["State"], resource::State::Absent);
+    EXPECT_EQ(sensorJson["Status"]["Health"], resource::Health::Critical);
+
+    properties = {
+        {"WarningAlarmHigh", true},
+        {"Functional", false},
+    };
+    sensorJson.clear();
+    fillSensorStatus(properties, sensorJson, nullptr);
+    EXPECT_EQ(sensorJson["Status"]["State"], resource::State::Absent);
+    EXPECT_EQ(sensorJson["Status"]["Health"], resource::Health::Critical);
 }
 
 using dbus::utility::DbusVariantType;
