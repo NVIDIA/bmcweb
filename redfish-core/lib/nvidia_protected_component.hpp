@@ -20,6 +20,7 @@
 #include "registries/privilege_registry.hpp"
 #include "utils/chassis_utils.hpp"
 #include "utils/dbus_utils.hpp"
+#include "utils/fw_utils.hpp"
 #include "utils/hex_utils.hpp"
 #include "utils/nvidia_chassis_util.hpp"
 #include "utils/redfish_response_utils.hpp"
@@ -145,7 +146,7 @@ inline void updateSlotProperties(
                     if (const uint32_t* value = std::get_if<uint32_t>(&val))
                     {
                         asyncResp->res.jsonValue["FirmwareComparisonNumber"] =
-                            *value;
+                            fw_util::firmwareComparisonNumberToJson(*value);
                     }
                     else
                     {

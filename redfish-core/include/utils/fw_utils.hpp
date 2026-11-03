@@ -576,6 +576,19 @@ inline void getFwWriteProtectedStatus(
 }
 
 /**
+ * @brief Converts a FirmwareComparisonNumber to JSON, where 0 means not
+ * applicable and is reported as null.
+ */
+inline nlohmann::json firmwareComparisonNumberToJson(uint32_t value)
+{
+    if (value == 0)
+    {
+        return nullptr;
+    }
+    return value;
+}
+
+/**
  * @brief Checks if the IsActive property of a slot matches the slot type.
  *
  * @param properties Properties of the xyz.openbmc_project.Software.Slot object.
@@ -646,7 +659,8 @@ inline void afterGetSlotProperties(
         {
             if (const uint32_t* value = std::get_if<uint32_t>(&val))
             {
-                oemSlot["FirmwareComparisonNumber"] = *value;
+                oemSlot["FirmwareComparisonNumber"] =
+                    firmwareComparisonNumberToJson(*value);
             }
             else
             {

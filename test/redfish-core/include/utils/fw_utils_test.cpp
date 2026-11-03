@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -19,6 +20,17 @@ namespace redfish::fw_util
 {
 namespace
 {
+
+// The slot handlers read the value from D-Bus, so the conversion they share is
+// tested directly.
+TEST(FirmwareComparisonNumberToJson, ZeroIsNullOtherValuesAreReported)
+{
+    EXPECT_EQ(firmwareComparisonNumberToJson(0), nullptr);
+    EXPECT_EQ(firmwareComparisonNumberToJson(1), 1);
+    EXPECT_EQ(
+        firmwareComparisonNumberToJson(std::numeric_limits<uint32_t>::max()),
+        std::numeric_limits<uint32_t>::max());
+}
 
 dbus::utility::DBusPropertiesMap slotProperties(uint8_t slotId, bool isActive)
 {
