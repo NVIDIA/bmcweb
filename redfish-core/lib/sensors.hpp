@@ -540,12 +540,14 @@ inline void objectInterfacesToJson(
     const dbus::utility::DBusInterfacesMap& interfacesDict,
     nlohmann::json& sensorJson, InventoryItem* inventoryItem)
 {
+    dbus::utility::DBusPropertiesMap properties;
     for (const auto& [interface, valuesDict] : interfacesDict)
     {
-        sensor_utils::objectPropertiesToJson(
-            sensorName, sensorType, chassisSubNode, valuesDict, sensorJson,
-            inventoryItem);
+        properties.insert(properties.end(), valuesDict.begin(),
+                          valuesDict.end());
     }
+    sensor_utils::objectPropertiesToJson(sensorName, sensorType, chassisSubNode,
+                                         properties, sensorJson, inventoryItem);
     BMCWEB_LOG_DEBUG("Added sensor {}", sensorName);
 }
 
