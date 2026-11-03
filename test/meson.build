@@ -75,6 +75,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/nvidia_storage_test.cpp',
     'redfish-core/lib/power_subsystem_test.cpp',
     'redfish-core/lib/redfish_v1_test.cpp',
+    'redfish-core/lib/sensors_test.cpp',
     'redfish-core/lib/service_root_test.cpp',
     'redfish-core/lib/system_test.cpp',
     'redfish-core/lib/systems_logservices_postcode.cpp',
