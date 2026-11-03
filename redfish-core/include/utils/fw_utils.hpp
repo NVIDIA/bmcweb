@@ -576,6 +576,19 @@ inline void getFwWriteProtectedStatus(
 }
 
 /**
+ * @brief Converts a FirmwareComparisonNumber to JSON, where 0 means not
+ * applicable and is reported as null.
+ */
+inline nlohmann::json firmwareComparisonNumberToJson(uint32_t value)
+{
+    if (value == 0)
+    {
+        return nullptr;
+    }
+    return value;
+}
+
+/**
  * @brief Populates the firmware slot information in the JSON response.
  *
  * This function retrieves the firmware slot details from the D-Bus service and
@@ -637,7 +650,8 @@ inline void populateSlotInfo(
                                                                         system::
                                                                             error_code&
                                                                                 ec1,
-                                                                    const dbus::utility::DBusPropertiesMap& properties) {
+                                                                    const dbus::utility::
+                                                                        DBusPropertiesMap& properties) {
                                                                     if (ec1)
                                                                     {
                                                                         BMCWEB_LOG_ERROR(
@@ -687,7 +701,8 @@ inline void populateSlotInfo(
                                                                                         &val))
                                                                             {
                                                                                 oemSlot["FirmwareComparisonNumber"] =
-                                                                                    *value;
+                                                                                    firmwareComparisonNumberToJson(
+                                                                                        *value);
                                                                             }
                                                                             else
                                                                             {
