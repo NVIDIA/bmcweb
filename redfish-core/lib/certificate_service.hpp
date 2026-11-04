@@ -788,8 +788,9 @@ inline void handleGenerateCSRAction(
         return;
     }
 
-    // supporting only EC and RSA algorithm
-    if (*optKeyPairAlgorithm != "EC" && *optKeyPairAlgorithm != "RSA")
+    // Supported: EC, RSA, ML-DSA-87 (ignores KeyBitLength and KeyCurveId)
+    if (*optKeyPairAlgorithm != "EC" && *optKeyPairAlgorithm != "RSA" &&
+        *optKeyPairAlgorithm != "ML-DSA-87")
     {
         messages::actionParameterNotSupported(
             asyncResp->res, "KeyPairAlgorithm", "GenerateCSR");

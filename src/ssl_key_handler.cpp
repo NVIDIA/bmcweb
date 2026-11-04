@@ -427,11 +427,20 @@ static bool setCiphers(boost::asio::ssl::context& mSslContext)
 {
     OpenSSLSSLCtx sslCtx(mSslContext.native_handle());
 
-    // Mozilla recommended elliptic curve groups v5.7 (shared between profiles).
-    if (!sslCtx.setCurves("X25519:prime256v1:secp384r1"))
+    // Prefer hybrid X25519MLKEM768, then Mozilla v5.7 groups.
+    // Use classical groups only if OpenSSL lacks the hybrid group.
+    constexpr std::string_view hybridGroups =
+        "X25519MLKEM768:X25519:prime256v1:secp384r1";
+    constexpr std::string_view classicalGroups = "X25519:prime256v1:secp384r1";
+    if (!sslCtx.setCurves(hybridGroups, false))
     {
-        BMCWEB_LOG_ERROR("Error setting TLS curve list");
-        return false;
+        BMCWEB_LOG_DEBUG(
+            "X25519MLKEM768 unavailable, using classical TLS groups");
+        if (!sslCtx.setCurves(classicalGroups))
+        {
+            BMCWEB_LOG_ERROR("Error setting TLS curve list");
+            return false;
+        }
     }
 
     if constexpr (BMCWEB_TLS_PROFILE == "intermediate")

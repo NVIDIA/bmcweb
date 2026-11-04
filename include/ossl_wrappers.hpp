@@ -1071,12 +1071,15 @@ class OpenSSLSSLCtx
         return true;
     }
 
-    bool setCurves(std::string_view curves)
+    bool setCurves(std::string_view curves, bool logError = true)
     {
         std::string curvesStr(curves);
         if (SSL_CTX_set1_curves_list(ptr, curvesStr.data()) != 1)
         {
-            BMCWEB_LOG_ERROR("Error setting TLS curve list");
+            if (logError)
+            {
+                BMCWEB_LOG_ERROR("Error setting TLS curve list");
+            }
             return false;
         }
         return true;
