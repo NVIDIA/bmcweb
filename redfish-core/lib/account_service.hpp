@@ -1602,6 +1602,7 @@ inline void handleAccountServicePatch(
     std::optional<uint16_t> maxPasswordLength;
     LdapPatchParams ldapObject;
     std::optional<std::string> certificateMappingAttribute;
+    std::optional<bool> clientCertificateEnabled;
     std::optional<bool> respondToUnauthenticatedClients;
     LdapPatchParams activeDirectoryObject;
     AuthMethods auth;
@@ -1646,6 +1647,8 @@ inline void handleAccountServicePatch(
             "MinPasswordLength", minPasswordLength,                        //
             "MultiFactorAuth/ClientCertificate/CertificateMappingAttribute",
             certificateMappingAttribute,                                   //
+            "MultiFactorAuth/ClientCertificate/Enabled",
+            clientCertificateEnabled,                                      //
             "MultiFactorAuth/ClientCertificate/RespondToUnauthenticatedClients",
             respondToUnauthenticatedClients,                               //
             "Oem/OpenBMC/AuthMethods/BasicAuth", auth.basicAuth,           //
@@ -1674,6 +1677,18 @@ inline void handleAccountServicePatch(
                                              "HTTPBasicAuth");
             return;
         }
+    }
+
+    if (clientCertificateEnabled)
+    {
+        if (auth.tls && *auth.tls != *clientCertificateEnabled)
+        {
+            messages::propertyValueConflict(
+                asyncResp->res, "MultiFactorAuth/ClientCertificate/Enabled",
+                "Oem/OpenBMC/AuthMethods/TLS");
+            return;
+        }
+        auth.tls = clientCertificateEnabled;
     }
 
     if (respondToUnauthenticatedClients)
