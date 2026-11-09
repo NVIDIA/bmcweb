@@ -728,6 +728,7 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
     // End the client response only once this is set AND the inbound body is
     // fully consumed (parseComplete).
     bool responseReady = false;
+    std::shared_ptr<crow::ConnectionInfo> satelliteClient;
 
     // True for a local (PLDM/Software.Update) target.  Local updates forward
     // the raw fwpkg bytes straight to the socket fd handed to the update
@@ -784,6 +785,10 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
             }
             return;
         }
+        if (state == State::UPDATE_COMPLETE_ERROR && satelliteClient)
+        {
+            return;
+        }
         asyncResp.reset();
     }
 
@@ -805,6 +810,10 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         state = State::UPDATE_COMPLETE_ERROR;
         stagedUpdateFile.reset();
         responseReady = true;
+        if (satelliteClient)
+        {
+            satelliteClient->abort();
+        }
         releaseClientResponseIfReady();
     }
 
@@ -1347,11 +1356,21 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         failClientResponse();
     }
 
+    void onHttpClientComplete(const SelfPtr& /*self*/)
+    {
+        satelliteClient.reset();
+        releaseClientResponseIfReady();
+    }
+
     void onHttpClientDataSendComplete(
         const std::shared_ptr<UpdateCtx>& /*self*/, const std::string& prefix,
         const boost::urls::url& satelliteHost, bool /*keepAlive*/,
         int32_t /*connId*/, crow::Response& res)
     {
+        if (responseReady)
+        {
+            return;
+        }
         BMCWEB_LOG_DEBUG("Response code: {}", res.resultInt());
         BMCWEB_LOG_DEBUG("Response body: {}", *res.body());
         for (const auto& header : res.fields())
@@ -1560,7 +1579,10 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         conn.req.set(boost::beast::http::field::content_type,
                      multipartSerializer.getContentType());
 
-        conn.doResolve();
+        conn.onComplete = std::bind_front(&UpdateCtx::onHttpClientComplete,
+                                          this, shared_from_this());
+        satelliteClient = httpClient;
+        conn.startRequest();
 
         // Flush any file data that was buffered while we waited for the
         // satellite controller info to arrive.  This must happen after the
