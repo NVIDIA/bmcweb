@@ -14,16 +14,20 @@
 #include <boost/asio/error.hpp>
 #include <boost/asio/impl/connect_pipe.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/readable_pipe.hpp>
 #include <boost/asio/writable_pipe.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/http/field.hpp>
+#include <boost/beast/http/fields_fwd.hpp>
+#include <boost/beast/http/message_fwd.hpp>
 #include <boost/beast/http/status.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/system/errc.hpp>
 #include <boost/system/error_code.hpp>
+#include <boost/url/host_type.hpp>
 #include <boost/url/url.hpp>
 
 #include <algorithm>
@@ -35,6 +39,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -241,6 +246,207 @@ TEST(HttpClientBug1, MalformedHmcHeader_CallbackOnceAtRetryExhaustion)
     EXPECT_EQ(callbackCount, 1);
     EXPECT_EQ(callbackStatus, boost::beast::http::status::bad_gateway);
     EXPECT_EQ(connectionCount, 2); // initial + 1 retry
+}
+
+TEST(HttpClientCompletion, TlsInitializationFailureCompletesWithoutResolving)
+{
+    boost::asio::io_context ioc;
+    // OpenSSL rejects SNI names longer than 255 bytes. This fails TLS setup
+    // before DNS or any socket operation, including the preallocated slot.
+    boost::urls::url host("https://" + std::string(256, 'x'));
+    auto policy = std::make_shared<ConnectionPolicy>();
+    policy->maxConnections = 1;
+    HttpClient client(ioc, policy);
+    boost::beast::http::fields headers;
+    int completions = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        ioc.restart();
+        client.sendDataWithCallback(
+            "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+            boost::beast::http::verb::get, [&completions](Response& res) {
+                EXPECT_EQ(res.result(),
+                          boost::beast::http::status::bad_gateway);
+                ++completions;
+            });
+        // Only the request's initial post runs: TLS setup fails before
+        // dispatching DNS, connecting, or scheduling a retry.
+        EXPECT_EQ(ioc.run(), 1U);
+        EXPECT_EQ(completions, i + 1);
+    }
+    EXPECT_EQ(ioc.poll(), 0U);
+}
+
+TEST(HttpClientCompletion, UnparseableIpHostCompletesWithBadGateway)
+{
+    boost::asio::io_context ioc;
+    // Boost.URL accepts an IPvFuture literal as a non-name host, so it skips
+    // DNS, but Asio cannot parse it as an IP address.
+    boost::urls::url host("http://[v1.x]/");
+    ASSERT_EQ(host.host_type(), boost::urls::host_type::ipvfuture);
+    auto policy = std::make_shared<ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    policy->maxConnections = 1;
+    HttpClient client(ioc, policy);
+    boost::beast::http::fields headers;
+    int completions = 0;
+    client.sendDataWithCallback(
+        "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+        boost::beast::http::verb::get, [&completions](Response& res) {
+            EXPECT_EQ(res.result(), boost::beast::http::status::bad_gateway);
+            ++completions;
+        });
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(completions, 1);
+}
+
+TEST(HttpClientCompletion, FailureCallbackCanQueueAnotherRequest)
+{
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    uint16_t port = listener.local_endpoint().port();
+    listener.close();
+    boost::urls::url host("http://127.0.0.1:" + std::to_string(port));
+    auto policy = std::make_shared<ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    policy->maxConnections = 1;
+    HttpClient client(ioc, policy);
+    boost::beast::http::fields headers;
+    std::array<int, 3> completions{};
+    std::vector<int> callbackOrder;
+    client.sendDataWithCallback(
+        "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+        boost::beast::http::verb::get,
+        [&completions, &callbackOrder, &client, &host,
+         &headers](Response& res) {
+            ++completions[0];
+            callbackOrder.push_back(0);
+            EXPECT_EQ(res.result(), boost::beast::http::status::bad_gateway);
+            EXPECT_TRUE(client.isTerminated());
+            client.sendDataWithCallback(
+                "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+                boost::beast::http::verb::get,
+                [&completions, &callbackOrder](Response& nextRes) {
+                    ++completions[2];
+                    callbackOrder.push_back(2);
+                    EXPECT_EQ(nextRes.result(),
+                              boost::beast::http::status::bad_gateway);
+                });
+        });
+    client.sendDataWithCallback(
+        "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+        boost::beast::http::verb::get,
+        [&completions, &callbackOrder](Response& res) {
+            ++completions[1];
+            callbackOrder.push_back(1);
+            EXPECT_EQ(res.result(), boost::beast::http::status::bad_gateway);
+        });
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(completions[0], 1);
+    EXPECT_EQ(completions[1], 1);
+    EXPECT_EQ(completions[2], 1);
+    EXPECT_EQ(callbackOrder, (std::vector<int>{0, 1, 2}));
+}
+
+TEST(HttpClientCompletion, ReentrantCallbacksDoNotGrowSingleSlotPool)
+{
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    const boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port()));
+    listener.close();
+    auto policy = std::make_shared<ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    policy->maxConnections = 1;
+    HttpClient client(ioc, policy);
+    boost::beast::http::fields headers;
+    std::vector<int> callbackOrder;
+    std::function<void(int)> sendRequest;
+    sendRequest = [&client, &host, &headers, &callbackOrder,
+                   &sendRequest](int index) {
+        client.sendDataWithCallback(
+            "", host, ensuressl::VerifyCertificate::NoVerify, headers,
+            boost::beast::http::verb::get,
+            [&callbackOrder, &client, &sendRequest, index](Response& res) {
+                callbackOrder.push_back(index);
+                EXPECT_EQ(res.result(),
+                          boost::beast::http::status::bad_gateway);
+                EXPECT_TRUE(client.isTerminated());
+                if (index == 0)
+                {
+                    sendRequest(1);
+                    sendRequest(2);
+                }
+            });
+    };
+    sendRequest(0);
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(callbackOrder, (std::vector<int>{0, 1, 2}));
+}
+
+TEST(ConnectionInfoCompletion, ConnectTimeoutDrainsBeforeImmediateReuse)
+{
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::acceptor listener(ioc);
+    listener.open(boost::asio::ip::tcp::v4());
+    listener.bind({boost::asio::ip::tcp::v4(), 0});
+    listener.listen(0);
+    auto endpoint =
+        boost::asio::ip::tcp::endpoint(boost::asio::ip::address_v4::loopback(),
+                                       listener.local_endpoint().port());
+
+    // Fill the Linux listen queue so the tested connect stays pending until
+    // the five-second deadline. No remote host or packet filtering is needed.
+    boost::asio::ip::tcp::socket queued(ioc);
+    queued.connect(endpoint);
+    boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(endpoint.port()));
+    auto policy = std::make_shared<ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    auto conn = std::make_shared<ConnectionInfo>(
+        ioc, "HttpClientTest", policy, host,
+        ensuressl::VerifyCertificate::NoVerify, 0);
+    std::weak_ptr<ConnectionInfo> weakConn = conn;
+    int firstCompletions = 0;
+    int nextCompletions = 0;
+    auto makeRequest = [] {
+        boost::beast::http::request<bmcweb::HttpBody> req;
+        req.method(boost::beast::http::verb::get);
+        req.target("/");
+        return req;
+    };
+    conn->req = makeRequest();
+    conn->callback = [&firstCompletions, &conn, &listener, &makeRequest,
+                      &nextCompletions](bool keepAlive, uint32_t,
+                                        Response& res) {
+        ++firstCompletions;
+        EXPECT_EQ(res.result(), boost::beast::http::status::bad_gateway);
+        EXPECT_FALSE(keepAlive);
+        EXPECT_TRUE(conn->available());
+        listener.close();
+        conn->req = makeRequest();
+        conn->callback = [&nextCompletions, &conn](bool nextKeepAlive, uint32_t,
+                                                   Response& nextRes) {
+            ++nextCompletions;
+            EXPECT_EQ(nextRes.result(),
+                      boost::beast::http::status::bad_gateway);
+            EXPECT_FALSE(nextKeepAlive);
+            EXPECT_TRUE(conn->available());
+        };
+        conn->startRequest();
+    };
+    conn->startRequest();
+    ioc.run_for(std::chrono::seconds(10));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(firstCompletions, 1);
+    EXPECT_EQ(nextCompletions, 1);
+    conn.reset();
+    EXPECT_TRUE(weakConn.expired());
 }
 
 // Helper: dup the streaming pipe fd and clear O_NONBLOCK for blocking reads

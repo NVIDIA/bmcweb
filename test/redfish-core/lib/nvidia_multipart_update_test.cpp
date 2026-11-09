@@ -9,12 +9,14 @@
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "http/http_body.hpp"
+#include "http/http_client.hpp"
 #include "http/http_request.hpp"
 #include "http_response.hpp"
 #include "io_context_singleton.hpp"
 #include "multipart_parser.hpp"
 #include "nvidia_multipart_update.hpp"
 #include "nvidia_update_service.hpp"
+#include "ssl_key_handler.hpp"
 #include "task.hpp"
 #include "update_service.hpp"
 
@@ -27,10 +29,21 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
+#include <boost/asio/posix/descriptor_base.hpp>
+#include <boost/asio/posix/stream_descriptor.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/read_until.hpp>
+#include <boost/asio/write.hpp>
 #include <boost/beast/core/error.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http/field.hpp>
+#include <boost/beast/http/message_fwd.hpp>
+#include <boost/beast/http/read.hpp>
 #include <boost/beast/http/status.hpp>
+#include <boost/beast/http/string_body_fwd.hpp>
+#include <boost/beast/http/verb.hpp>
 #include <boost/system/errc.hpp>
 #include <boost/url/url.hpp>
 #include <nlohmann/json.hpp>
@@ -39,12 +52,14 @@
 #include <sdbusplus/message/native_types.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -143,11 +158,12 @@ TEST(PLDMUpdateCtx, WritesStreamedBytesToStagingFd)
         std::filesystem::temp_directory_path().string();
     for (const bool fileBacked : {false, true})
     {
+        boost::asio::io_context ioc;
         auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
         std::error_code ec;
         crow::Request req("", ec);
         task::Payload payload(req);
-        boost::asio::local::stream_protocol::socket socket(getIoContext());
+        boost::asio::local::stream_protocol::socket socket(ioc);
         bool failed = false;
         auto staged = std::make_shared<MemoryFileDescriptor>(
             fileBacked ? openFirmwareStagingFdIn(stagingDir, "fw")
@@ -262,6 +278,477 @@ std::string expectedSetHeadersOutput(const std::string& boundary,
            "\"\r\n"
            "Content-Type: application/octet-stream\r\n"
            "\r\n";
+}
+
+void checkParseFailureAbortsHttp(bool parseFirst, bool repeatFailure = false)
+{
+    auto& ioc = getIoContext();
+    ioc.restart();
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port()));
+    auto policy = std::make_shared<crow::ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    auto ctx = makeCtx();
+    ctx->asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    size_t completions = 0;
+    ctx->asyncResp->res.setCompleteRequestHandler(
+        [ctx, &completions](crow::Response& response) {
+            EXPECT_EQ(response.resultInt(), 400);
+            EXPECT_FALSE(ctx->satelliteClient);
+            ++completions;
+        });
+    ctx->satelliteClient = std::make_shared<crow::ConnectionInfo>(
+        ioc, "NvidiaMultipartUpdateTest", policy, host,
+        ensuressl::VerifyCertificate::NoVerify, 0);
+    auto client = ctx->satelliteClient;
+    int httpResponses = 0;
+    int retirements = 0;
+    client->req.method(boost::beast::http::verb::get);
+    client->req.target("/");
+    client->callback = [&httpResponses](bool, uint32_t, crow::Response&) {
+        ++httpResponses;
+    };
+    client->onComplete = [ctx, &retirements] {
+        ++retirements;
+        ctx->onHttpClientComplete(ctx);
+    };
+    client->startRequest();
+    ASSERT_EQ(ioc.run_one(), 1U);
+    ctx->state = UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA;
+    ctx->onParseError(ctx, ParserError::ERROR_BOUNDARY_FORMAT);
+    ASSERT_TRUE(ctx->asyncResp);
+    const auto localError = ctx->asyncResp->res.jsonValue;
+    if (repeatFailure)
+    {
+        ctx->failClientResponse();
+        ctx->failClientResponse();
+        EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
+        EXPECT_EQ(ctx->asyncResp->res.jsonValue, localError);
+        EXPECT_EQ(retirements, 0);
+        EXPECT_EQ(completions, 0U);
+    }
+    crow::Response late;
+    late.result(boost::beast::http::status::ok);
+    ctx->onHttpClientDataSendComplete(
+        ctx, std::string(BMCWEB_REDFISH_AGGREGATION_PREFIX), host, false, 0,
+        late);
+    EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
+    EXPECT_EQ(ctx->asyncResp->res.jsonValue, localError);
+    if (parseFirst)
+    {
+        ctx->onParseComplete(ctx);
+    }
+    EXPECT_TRUE(ctx->asyncResp);
+    EXPECT_EQ(retirements, 0);
+    EXPECT_EQ(completions, 0U);
+
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_TRUE(client->available());
+    EXPECT_FALSE(ctx->satelliteClient);
+    EXPECT_EQ(httpResponses, 0);
+    EXPECT_EQ(retirements, 1);
+    if (!parseFirst)
+    {
+        ASSERT_TRUE(ctx->asyncResp);
+        EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
+        EXPECT_EQ(completions, 0U);
+        ctx->onParseComplete(ctx);
+    }
+    EXPECT_FALSE(ctx->asyncResp);
+    EXPECT_EQ(completions, 1U);
+    // A late result must also be harmless after the response is released.
+    ctx->onHttpClientDataSendComplete(
+        ctx, std::string(BMCWEB_REDFISH_AGGREGATION_PREFIX), host, false, 0,
+        late);
+    EXPECT_EQ(completions, 1U);
+    if (repeatFailure)
+    {
+        ctx->failClientResponse();
+        client->abort();
+        ioc.restart();
+        EXPECT_EQ(ioc.poll(), 0U);
+        EXPECT_EQ(retirements, 1);
+        EXPECT_EQ(completions, 1U);
+        EXPECT_EQ(httpResponses, 0);
+    }
+}
+
+TEST(OnParseError, AbortsHttpBeforeReleasingDrainedResponse)
+{
+    checkParseFailureAbortsHttp(true);
+}
+
+TEST(OnParseError, AbortsHttpBeforeInboundDrain)
+{
+    checkParseFailureAbortsHttp(false);
+}
+
+TEST(FailClientResponse, RepeatedFailureAbortsHttpOnce)
+{
+    checkParseFailureAbortsHttp(true, true);
+}
+
+TEST(ReleaseClientResponseIfReady, NormalResponseDoesNotWaitForHttpRelay)
+{
+    auto ctx = makeCtx();
+    ctx->asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    int completions = 0;
+    ctx->asyncResp->res.setCompleteRequestHandler(
+        [&completions](crow::Response&) { ++completions; });
+    ctx->state = UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA;
+    auto policy = std::make_shared<crow::ConnectionPolicy>();
+    ctx->satelliteClient = std::make_shared<crow::ConnectionInfo>(
+        getIoContext(), "NvidiaMultipartUpdateTest", policy,
+        boost::urls::url("http://127.0.0.1/"),
+        ensuressl::VerifyCertificate::NoVerify, 0);
+    ctx->responseReady = true;
+    ctx->parseComplete = true;
+    ctx->releaseClientResponseIfReady();
+    EXPECT_FALSE(ctx->asyncResp);
+    EXPECT_TRUE(ctx->satelliteClient);
+    EXPECT_EQ(completions, 1);
+    ctx->onHttpClientComplete(ctx);
+    EXPECT_FALSE(ctx->satelliteClient);
+    EXPECT_EQ(completions, 1);
+}
+
+TEST(OnParseError, AbortsDuringHttpHeaderHandoff)
+{
+    auto& ioc = getIoContext();
+    ioc.restart();
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port()));
+    auto peer = std::make_shared<boost::asio::ip::tcp::socket>(ioc);
+    auto buffer = std::make_shared<boost::beast::flat_buffer>();
+    auto request = std::make_shared<
+        boost::beast::http::request<boost::beast::http::string_body>>();
+    auto header = std::make_shared<std::string>(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+        "Content-Length: 4096\r\n\r\n");
+    listener.async_accept(*peer, [&listener, peer, buffer, request,
+                                  header](boost::system::error_code ec) {
+        ASSERT_FALSE(ec) << ec.message();
+        listener.close();
+        boost::beast::http::async_read(
+            *peer, *buffer, *request,
+            [peer, buffer, request,
+             header](boost::system::error_code readEc, size_t) {
+                ASSERT_FALSE(readEc) << readEc.message();
+                boost::asio::async_write(
+                    *peer, boost::asio::buffer(*header),
+                    [peer, header](boost::system::error_code writeEc, size_t) {
+                        EXPECT_FALSE(writeEc) << writeEc.message();
+                    });
+            });
+    });
+    auto policy = std::make_shared<crow::ConnectionPolicy>();
+    policy->maxRetryAttempts = 0;
+    auto ctx = makeCtx();
+    ctx->asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    int completions = 0;
+    int headers = 0;
+    bool inHeaders = false;
+    ctx->asyncResp->res.setCompleteRequestHandler(
+        [ctx, &inHeaders, &completions](crow::Response& response) {
+            EXPECT_FALSE(inHeaders);
+            EXPECT_EQ(response.resultInt(), 400);
+            EXPECT_FALSE(ctx->satelliteClient);
+            ++completions;
+        });
+    ctx->satelliteClient = std::make_shared<crow::ConnectionInfo>(
+        ioc, "NvidiaMultipartUpdateTest", policy, host,
+        ensuressl::VerifyCertificate::NoVerify, 0);
+    auto client = ctx->satelliteClient;
+    client->req.method(boost::beast::http::verb::get);
+    client->req.target("/");
+    client->callback = [ctx, &headers, &inHeaders, &completions](
+                           bool, uint32_t, crow::Response& response) {
+        ++headers;
+        ASSERT_TRUE(response.response.body().file().is_open());
+        inHeaders = true;
+        ctx->state = UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA;
+        ctx->onParseError(ctx, ParserError::ERROR_BOUNDARY_FORMAT);
+        ctx->onParseComplete(ctx);
+        EXPECT_TRUE(ctx->asyncResp);
+        EXPECT_EQ(completions, 0);
+        inHeaders = false;
+    };
+    client->onComplete = [ctx] { ctx->onHttpClientComplete(ctx); };
+    client->startRequest();
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(headers, 1);
+    EXPECT_EQ(completions, 1);
+    EXPECT_TRUE(client->available());
+    EXPECT_FALSE(ctx->asyncResp);
+}
+
+TEST(OnParseError, AbortsHttpRetryBackoffWithoutAnotherConnection)
+{
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port()));
+    auto response = std::make_shared<std::string>(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\nConnection: close\r\n\r\n{}");
+    int connections = 0;
+    std::function<void()> acceptNext;
+    acceptNext = [&ioc, &listener, &connections, &acceptNext, response] {
+        auto peer = std::make_shared<boost::asio::ip::tcp::socket>(ioc);
+        listener.async_accept(*peer, [&connections, &acceptNext, peer,
+                                      response](boost::system::error_code ec) {
+            if (ec)
+            {
+                EXPECT_EQ(ec, boost::asio::error::operation_aborted);
+                return;
+            }
+            ++connections;
+            acceptNext();
+            auto buffer = std::make_shared<boost::beast::flat_buffer>();
+            auto request = std::make_shared<
+                boost::beast::http::request<boost::beast::http::string_body>>();
+            boost::beast::http::async_read(
+                *peer, *buffer, *request,
+                [peer, buffer, request,
+                 response](boost::system::error_code readEc, size_t) {
+                    EXPECT_FALSE(readEc) << readEc.message();
+                    if (readEc)
+                    {
+                        return;
+                    }
+                    boost::asio::async_write(
+                        *peer, boost::asio::buffer(*response),
+                        [peer,
+                         response](boost::system::error_code writeEc, size_t) {
+                            EXPECT_FALSE(writeEc) << writeEc.message();
+                            boost::system::error_code ignored;
+                            peer->close(ignored);
+                        });
+                });
+        });
+    };
+    acceptNext();
+
+    auto policy = std::make_shared<crow::ConnectionPolicy>();
+    policy->maxRetryAttempts = 1;
+    policy->retryIntervalSecs = std::chrono::hours(1);
+    auto ctx = makeCtx();
+    ctx->state = UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA;
+    ctx->asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    int completions = 0;
+    int retirements = 0;
+    int httpResponses = 0;
+    ctx->asyncResp->res.setCompleteRequestHandler(
+        [ctx, &retirements, &completions](crow::Response& res) {
+            EXPECT_EQ(res.resultInt(), 400);
+            EXPECT_FALSE(ctx->satelliteClient);
+            EXPECT_EQ(retirements, 1);
+            ++completions;
+        });
+    ctx->satelliteClient = std::make_shared<crow::ConnectionInfo>(
+        ioc, "NvidiaMultipartUpdateTest", policy, host,
+        ensuressl::VerifyCertificate::NoVerify, 0);
+    auto client = ctx->satelliteClient;
+    client->req.method(boost::beast::http::verb::get);
+    client->req.target("/");
+    client->callback = [&httpResponses](bool, uint32_t, crow::Response&) {
+        ++httpResponses;
+    };
+    client->onComplete = [ctx, &retirements, &listener] {
+        ++retirements;
+        ctx->onHttpClientComplete(ctx);
+        listener.close();
+    };
+    int responseChecks = 0;
+    bool abortedDuringBackoff = false;
+    policy->invalidResp =
+        [&ioc, &responseChecks, &client, &ctx, &connections, &retirements,
+         &completions, &abortedDuringBackoff](unsigned int code) {
+            EXPECT_EQ(code, 503U);
+            if (++responseChecks == 2)
+            {
+                // Run after the failing read callback has armed the retry
+                // timer.
+                boost::asio::post(ioc, [client, ctx, &connections, &retirements,
+                                        &completions, &abortedDuringBackoff] {
+                    EXPECT_FALSE(client->available());
+                    EXPECT_EQ(connections, 1);
+                    EXPECT_EQ(retirements, 0);
+                    ctx->onParseError(ctx, ParserError::ERROR_BOUNDARY_FORMAT);
+                    ctx->onParseComplete(ctx);
+                    EXPECT_TRUE(ctx->asyncResp);
+                    EXPECT_EQ(retirements, 0);
+                    EXPECT_EQ(completions, 0);
+                    abortedDuringBackoff = true;
+                });
+            }
+            return crow::defaultRetryHandler(code);
+        };
+    client->startRequest();
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_TRUE(abortedDuringBackoff);
+    EXPECT_EQ(responseChecks, 2);
+    EXPECT_EQ(connections, 1);
+    EXPECT_EQ(httpResponses, 0);
+    EXPECT_EQ(retirements, 1);
+    EXPECT_EQ(completions, 1);
+    EXPECT_TRUE(client->available());
+    EXPECT_FALSE(ctx->satelliteClient);
+    EXPECT_FALSE(ctx->asyncResp);
+}
+
+TEST(OnParseError, AbortsRealSatellitePostWithUnfinishedUpload)
+{
+    struct Observations
+    {
+        int results = 0;
+        int retirements = 0;
+        int completions = 0;
+        bool abortedDuringUpload = false;
+        nlohmann::json selectedError;
+        std::string received;
+    };
+    auto observed = std::make_shared<Observations>();
+    auto& ioc = getIoContext();
+    ioc.restart();
+    boost::asio::ip::tcp::acceptor listener(ioc,
+                                            {boost::asio::ip::tcp::v4(), 0});
+    auto peer = std::make_shared<boost::asio::ip::tcp::socket>(ioc);
+    boost::urls::url host(
+        "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port()));
+    auto ctx = makeCtx();
+    ctx->state = UpdateCtx::State::WAITING_FOR_SAT_CONTROLLER_INFO_COMPLETE;
+    ctx->pauseReadCb = [] {};
+    ctx->resumeReadCb = [] {};
+    const std::string preamble = expectedSetHeadersOutput(
+        std::string(ctx->multipartSerializer.getBoundary()), "{}",
+        ctx->package.name);
+    const int uploadFd = ctx->fileGetSocket.native_handle();
+    ctx->asyncResp->res.setCompleteRequestHandler(
+        [observed,
+         weakCtx = std::weak_ptr<UpdateCtx>(ctx)](crow::Response& res) {
+            EXPECT_EQ(res.resultInt(), 400);
+            EXPECT_EQ(res.jsonValue, observed->selectedError);
+            EXPECT_EQ(observed->retirements, 1);
+            if (auto owner = weakCtx.lock())
+            {
+                EXPECT_FALSE(owner->satelliteClient);
+            }
+            ++observed->completions;
+        });
+    std::unordered_map<std::string, boost::urls::url> satelliteInfo;
+    satelliteInfo.emplace(BMCWEB_REDFISH_AGGREGATION_PREFIX, host);
+    ctx->satControllerGetComplete(ctx, {}, 4096, boost::system::error_code{},
+                                  satelliteInfo);
+    auto client = ctx->satelliteClient;
+    ASSERT_TRUE(client);
+    EXPECT_EQ(client->req.method(), boost::beast::http::verb::post);
+    EXPECT_EQ(ctx->state, UpdateCtx::State::WAITING_FOR_UPDATE_FILE_DATA);
+    client->callback =
+        [observed, result = std::move(client->callback)](
+            bool keepAlive, uint32_t connId, crow::Response& res) {
+            ++observed->results;
+            result(keepAlive, connId, res);
+        };
+    client->onComplete = [ctx, observed,
+                          acknowledge = std::move(client->onComplete)] {
+        EXPECT_TRUE(ctx->asyncResp);
+        if (ctx->asyncResp)
+        {
+            EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
+            EXPECT_EQ(ctx->asyncResp->res.jsonValue, observed->selectedError);
+        }
+        EXPECT_TRUE(ctx->satelliteClient);
+        EXPECT_EQ(observed->completions, 0);
+        ++observed->retirements;
+        acknowledge();
+    };
+    listener.async_accept(*peer, [peer, observed, ctx, client, preamble,
+                                  uploadFd](boost::system::error_code ec) {
+        if (ec)
+        {
+            EXPECT_EQ(ec, boost::asio::error::operation_aborted);
+            return;
+        }
+        boost::asio::async_read_until(
+            *peer, boost::asio::dynamic_buffer(observed->received), preamble,
+            [peer, observed, ctx, client,
+             uploadFd](boost::system::error_code readEc, size_t bytes) {
+                if (readEc)
+                {
+                    EXPECT_EQ(readEc, boost::asio::error::operation_aborted);
+                    return;
+                }
+                EXPECT_EQ(
+                    observed->received.find(
+                        "POST /redfish/v1/UpdateService/update-multipart HTTP/1.1\r\n"),
+                    0U);
+                EXPECT_EQ(bytes, observed->received.size());
+                // Probe only a duplicate; the request retains the upload fd.
+                const int probeFd = dup(uploadFd);
+                ASSERT_GE(probeFd, 0);
+                boost::asio::posix::stream_descriptor probe(
+                    peer->get_executor(), probeFd);
+                boost::asio::posix::descriptor_base::bytes_readable available;
+                boost::system::error_code probeEc;
+                probe.io_control(available, probeEc);
+                ASSERT_FALSE(probeEc) << probeEc.message();
+                ASSERT_EQ(available.get(), 0U);
+                // Close before aborting the relay, without any async
+                // operations.
+                probe.close(probeEc);
+                ASSERT_FALSE(probeEc) << probeEc.message();
+                ASSERT_TRUE(ctx->fileSendSocket.is_open());
+                ASSERT_TRUE(client->req.body().file().is_open());
+                ASSERT_FALSE(client->available());
+                ASSERT_TRUE(ctx->asyncResp);
+                EXPECT_EQ(observed->results, 0);
+                EXPECT_EQ(observed->retirements, 0);
+                ctx->onParseError(ctx, ParserError::ERROR_BOUNDARY_FORMAT);
+                ASSERT_TRUE(ctx->asyncResp);
+                EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
+                observed->selectedError = ctx->asyncResp->res.jsonValue;
+                EXPECT_FALSE(observed->selectedError.empty());
+                ctx->onParseComplete(ctx);
+                EXPECT_TRUE(ctx->asyncResp);
+                EXPECT_EQ(ctx->satelliteClient, client);
+                EXPECT_FALSE(client->available());
+                EXPECT_TRUE(client->req.body().file().is_open());
+                EXPECT_EQ(observed->retirements, 0);
+                EXPECT_EQ(observed->completions, 0);
+                observed->abortedDuringUpload = true;
+            });
+    });
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_TRUE(observed->abortedDuringUpload);
+    EXPECT_EQ(observed->results, 0);
+    EXPECT_EQ(observed->retirements, 1);
+    EXPECT_EQ(observed->completions, 1);
+    EXPECT_TRUE(client->available());
+    EXPECT_FALSE(ctx->satelliteClient);
+    EXPECT_FALSE(ctx->asyncResp);
+
+    // Cancel server operations even if an assertion prevented the parse error.
+    boost::system::error_code ignored;
+    listener.close(ignored);
+    peer->close(ignored);
+    client->abort();
+    ctx->fileSendSocket.close(ignored);
+    ioc.restart();
+    ioc.run_for(std::chrono::seconds(1));
+    EXPECT_TRUE(ioc.stopped());
+    EXPECT_EQ(observed->results, 0);
+    EXPECT_EQ(observed->retirements, 1);
+    EXPECT_EQ(observed->completions, 1);
 }
 
 TEST(SetHeaders, EmptyTargetsNoParams)
@@ -1065,7 +1552,7 @@ TEST(OnParseError, ReturnsBadRequestAfterBodyIsConsumed)
     ctx->onParseComplete(ctx);
 
     EXPECT_TRUE(ctx->parseComplete);
-    EXPECT_TRUE(ctx->asyncResp);
+    EXPECT_FALSE(ctx->asyncResp);
 }
 
 TEST(HandleMultipartHeaders, MalformedBodyReturnsBadRequest)
@@ -1434,9 +1921,8 @@ TEST(OnParseComplete, DuplicateUpdateFileDoesNotStartUpdate)
 
     EXPECT_TRUE(ctx->parseComplete);
     EXPECT_FALSE(ctx->updateStarted);
-    ASSERT_TRUE(ctx->asyncResp);
-    EXPECT_FALSE(ctx->asyncResp->res.isCompleted());
-    EXPECT_EQ(completionCount, 0U);
+    EXPECT_FALSE(ctx->asyncResp);
+    EXPECT_EQ(completionCount, 1U);
 
     // The multipart parser releases its UpdateCtx owner after this callback.
     ctx.reset();

@@ -19,6 +19,9 @@
 #include <unistd.h>
 
 #include <boost/asio.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/connect_pipe.hpp>
 #include <boost/asio/error.hpp>
@@ -55,6 +58,7 @@
 #include <boost/url/url_view_base.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -63,6 +67,7 @@
 #include <cstdlib>
 #include <format>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -252,6 +257,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
     // Nvidia code starts here
   public:
     std::function<void(bool, uint32_t, Response&)> callback;
+    std::function<void()> onComplete;
 
   private:
     std::move_only_function<void()> afterHeadersCallback;
@@ -277,15 +283,182 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
     std::optional<StreamingState> streaming;
     // NVIDIA code end
 
+    using Error = boost::system::error_code;
+    struct Attempt
+    {
+        explicit Attempt(const boost::urls::url& hostIn) : host(hostIn) {}
+
+        boost::asio::cancellation_signal cancellation;
+        boost::asio::cancellation_state cancellationState{
+            cancellation.slot(), boost::asio::enable_total_cancellation()};
+        const boost::urls::url host;
+
+        bool cancelled() const
+        {
+            return cancellationState.cancelled() !=
+                   boost::asio::cancellation_type::none;
+        }
+
+        void cancel()
+        {
+            if (cancelled())
+            {
+                return;
+            }
+            cancellation.emit(boost::asio::cancellation_type::all);
+        }
+    };
+    std::shared_ptr<Attempt> attempt;
+
+    template <typename Handler>
+    auto cancellable(Handler&& handler)
+    {
+        return boost::asio::bind_cancellation_slot(
+            attempt->cancellationState.slot(),
+            [self = shared_from_this(), current = attempt,
+             handler = std::forward<Handler>(handler)](auto&&... args)
+                requires std::is_invocable_v<const std::decay_t<Handler>&,
+                                             decltype(args)...>
+            {
+                current->cancellationState.slot().clear();
+                if (self->stopIfAborted())
+                {
+                    return;
+                }
+                if (current->cancelled())
+                {
+                    // The actual I/O (or post) has retired; transport storage
+                    // can now be closed without racing its completion.
+                    self->shutdownConn(false);
+                }
+                if constexpr (sizeof...(args) == 0)
+                {
+                    handler(std::forward<decltype(args)>(args)...);
+                }
+                else
+                {
+                    [&current, &handler](Error ec, auto&&... rest) {
+                        if (current->cancelled())
+                        {
+                            ec = boost::asio::error::timed_out;
+                        }
+                        handler(ec, std::forward<decltype(rest)>(rest)...);
+                    }(std::forward<decltype(args)>(args)...);
+                }
+            });
+    }
+
+    bool stopIfAborted()
+    {
+        if (state != ConnState::abortConnection)
+        {
+            return false;
+        }
+        // The actual I/O has retired; suppress its response, but acknowledge
+        // request retirement independently through onComplete.
+        callback = nullptr;
+        shutdownConn(false);
+        finishRequest(false);
+        return true;
+    }
+
+    void resetAttempt(bool restart = true)
+    {
+        if (attempt)
+        {
+            attempt->cancellationState.slot().clear();
+            attempt->cancel();
+        }
+        timer.cancel();
+        if (streaming)
+        {
+            streaming->chunkStallTimer.cancel();
+            streaming->streamingDeadline.cancel();
+        }
+        attempt = restart ? std::make_shared<Attempt>(host) : nullptr;
+        serializer.reset();
+        parser.reset();
+        buffer.consume(buffer.size());
+    }
+
+    void finishRequest(bool keepAlive)
+    {
+        // The linear I/O chain has retired. Late deadline callbacks retain
+        // only their detached attempt token.
+        auto responseCallback = std::move(callback);
+        auto completeCallback = std::move(onComplete);
+        auto relayCallback = streaming ? std::move(streaming->onRelayDone)
+                                       : std::function<void()>{};
+        Response response = std::move(res);
+        uint32_t completedConnId = connId;
+        resetAttempt(false);
+        streaming.reset();
+        req.clear();
+        req.body().clear();
+        res.clear();
+        callback = nullptr;
+        onComplete = nullptr;
+        retryCount = 0;
+        reusedIdleConn = false;
+        if (state != ConnState::terminated && state != ConnState::suspended)
+        {
+            state = keepAlive ? ConnState::idle : ConnState::closed;
+        }
+        // No old-request connection fields may be touched after callbacks:
+        // either callback can synchronously submit another request.
+        if (responseCallback)
+        {
+            responseCallback(keepAlive, completedConnId, response);
+        }
+        responseCallback = nullptr;
+        if (relayCallback)
+        {
+            relayCallback();
+        }
+        if (completeCallback)
+        {
+            completeCallback();
+        }
+    }
+
     friend class ConnectionPool;
 
   public:
-    // NVIDIA code start
-    bool isBusyStreaming() const
+    bool available() const
     {
-        return streaming.has_value();
+        return !attempt;
     }
-    // NVIDIA code end
+
+    void abort()
+    {
+        if (!attempt)
+        {
+            return;
+        }
+        auto current = attempt;
+        state = ConnState::abortConnection;
+        current->cancel();
+    }
+
+    void startRequest(bool reuse = false)
+    {
+        assert(available());
+        attempt = std::make_shared<Attempt>(host);
+        reusedIdleConn = reuse;
+        retryCount = 0;
+        // Post the initial stage so setup failures also complete
+        // asynchronously.
+        boost::asio::post(ioc, cancellable([self = shared_from_this()] {
+                              if (self->reusedIdleConn && self->conn->is_open())
+                              {
+                                  self->sendMessage();
+                              }
+                              else
+                              {
+                                  self->restartConnection();
+                              }
+                          }));
+    }
 
     void doResolve()
     {
@@ -296,8 +469,8 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         {
             resolver.async_resolve(
                 host.encoded_host_address(), host.port(),
-                std::bind_front(&ConnectionInfo::afterResolve, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterResolve, this,
+                                            shared_from_this())));
 
             return;
         }
@@ -311,6 +484,8 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             BMCWEB_LOG_ERROR(
                 "Failed to parse already-parsed ip address.  This should not happen {}",
                 host.host_address());
+            state = ConnState::resolveFailed;
+            waitAndRetry();
             return;
         }
         boost::asio::ip::tcp::endpoint end(addr, host.port_number());
@@ -338,25 +513,18 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         // avoid waiting long time for establishing the connection, especially
         // non-responsive devices.
         timer.expires_after(std::chrono::seconds(5));
-        timer.async_wait(std::bind_front(onTimeout, weak_from_this()));
+        timer.async_wait(std::bind_front(onTimeout, attempt));
 
         boost::asio::async_connect(
             *conn, endpointList,
-            std::bind_front(&ConnectionInfo::afterConnect, this,
-                            shared_from_this()));
+            cancellable(std::bind_front(&ConnectionInfo::afterConnect, this,
+                                        shared_from_this())));
     }
 
     void afterConnect(const std::shared_ptr<ConnectionInfo>& /*self*/,
                       const boost::beast::error_code& ec,
                       const boost::asio::ip::tcp::endpoint& endpoint)
     {
-        // The operation already timed out.  We don't want do continue down
-        // this branch
-        if (ec && ec == boost::asio::error::operation_aborted)
-        {
-            return;
-        }
-
         timer.cancel();
         if (ec)
         {
@@ -397,22 +565,16 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         auto& ssl = *sslConn;
         state = ConnState::handshakeInProgress;
         timer.expires_after(std::chrono::seconds(30));
-        timer.async_wait(std::bind_front(onTimeout, weak_from_this()));
-        ssl.async_handshake(boost::asio::ssl::stream_base::client,
-                            std::bind_front(&ConnectionInfo::afterSslHandshake,
-                                            this, shared_from_this()));
+        timer.async_wait(std::bind_front(onTimeout, attempt));
+        ssl.async_handshake(
+            boost::asio::ssl::stream_base::client,
+            cancellable(std::bind_front(&ConnectionInfo::afterSslHandshake,
+                                        this, shared_from_this())));
     }
 
     void afterSslHandshake(const std::shared_ptr<ConnectionInfo>& /*self*/,
                            const boost::beast::error_code& ec)
     {
-        // The operation already timed out.  We don't want do continue down
-        // this branch
-        if (ec && ec == boost::asio::error::operation_aborted)
-        {
-            return;
-        }
-
         timer.cancel();
         if (ec)
         {
@@ -448,7 +610,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
     {
         // Nvidia code ends here
         timer.expires_after(std::chrono::seconds(60));
-        timer.async_wait(std::bind_front(onTimeout, weak_from_this()));
+        timer.async_wait(std::bind_front(onTimeout, attempt));
         // Nvidia code starts here
     }
 
@@ -466,16 +628,16 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             boost::beast::http::async_write_some(
                 *sslConn, ser,
                 // Nvidia code ends here
-                std::bind_front(&ConnectionInfo::afterWrite, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterWrite, this,
+                                            shared_from_this())));
         }
         else
         {
             // Nvidia code starts here
             boost::beast::http::async_write_some(
                 *conn, ser,
-                std::bind_front(&ConnectionInfo::afterWrite, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterWrite, this,
+                                            shared_from_this())));
         }
     }
 
@@ -499,22 +661,14 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         // Nvidia code starts here
         BMCWEB_LOG_DEBUG("afterWrite() called: {}", ec.message());
         // Nvidia code ends here
-        // The operation already timed out.  We don't want do continue down
-        // this branch
-        // Nvidia code starts here
-        if (ec == boost::asio::error::operation_aborted)
-        // Nvidia code ends here
-        {
-            return;
-        }
-
         // Nvidia code starts here
         // We would've blocked.  Requeue so that other handlers can run
         if (ec == boost::system::errc::operation_would_block ||
             ec == boost::system::errc::resource_unavailable_try_again)
         {
-            boost::asio::post(ioc, std::bind_front(&ConnectionInfo::sendMessage,
-                                                   this, shared_from_this()));
+            boost::asio::post(
+                ioc, cancellable(std::bind_front(&ConnectionInfo::sendMessage,
+                                                 this, shared_from_this())));
             return;
         }
         // Nvidia code ends here
@@ -557,34 +711,28 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         thisParser.get().body().setStreamingReceiver(true);
 
         timer.expires_after(std::chrono::seconds(60));
-        timer.async_wait(std::bind_front(onTimeout, weak_from_this()));
+        timer.async_wait(std::bind_front(onTimeout, attempt));
 
         // Receive the HTTP response
         if (sslConn)
         {
             boost::beast::http::async_read_header(
                 *sslConn, buffer, thisParser,
-                std::bind_front(&ConnectionInfo::afterReadHeader, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterReadHeader,
+                                            this, shared_from_this())));
         }
         else
         {
             boost::beast::http::async_read_header(
                 *conn, buffer, thisParser,
-                std::bind_front(&ConnectionInfo::afterReadHeader, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterReadHeader,
+                                            this, shared_from_this())));
         }
     }
 
     // Header-first receive: routes to readJsonBody or startStreamingResponse.
     void handleReadHeaderError(const boost::beast::error_code& ec)
     {
-        // Spurious completions from a closed fd; ignore.
-        if (ec == boost::asio::error::operation_aborted ||
-            ec == boost::system::errc::operation_canceled)
-        {
-            return;
-        }
         // Stale idle connection; reconnect without incrementing retry count.
         if (reusedIdleConn && (ec == boost::beast::http::error::end_of_stream ||
                                ec == boost::asio::error::eof))
@@ -614,15 +762,15 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         {
             boost::beast::http::async_read(
                 *sslConn, buffer, *parser,
-                std::bind_front(&ConnectionInfo::afterRead, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterRead, this,
+                                            shared_from_this())));
         }
         else
         {
             boost::beast::http::async_read(
                 *conn, buffer, *parser,
-                std::bind_front(&ConnectionInfo::afterRead, this,
-                                shared_from_this()));
+                cancellable(std::bind_front(&ConnectionInfo::afterRead, this,
+                                            shared_from_this())));
         }
     }
 
@@ -641,11 +789,8 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         res.response = response;
         if (!createStreamPipe())
         {
-            if (callback)
-            {
-                callback(false, connId, res);
-            }
             shutdownConn(false);
+            finishRequest(false);
             return;
         }
         if (!streaming)
@@ -656,8 +801,15 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         streaming->byteCount = 0;
         if (!openStreamFdAndStart())
         {
-            // openStreamFdAndStart already fired callback(false) +
-            // shutdownConn.
+            // Pipe setup failed before handoff, so this is not a relay
+            // completion and must not also notify onRelayDone.
+            shutdownConn(false);
+            streaming.reset();
+            finishRequest(false);
+            return;
+        }
+        if (stopIfAborted())
+        {
             return;
         }
         resetChunkStallTimer();
@@ -688,9 +840,14 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                          contentLength,
                          ctIt != response.end() ? ctIt->value() : "(none)");
         // Route to the buffered-JSON path or the streamed-pipe path.
-        if (!shouldStreamResponse(response, contentLength,
-                                  static_cast<bool>(connPolicy->invalidResp(
-                                      response.result_int()))))
+        bool streamResponse = shouldStreamResponse(
+            response, contentLength,
+            static_cast<bool>(connPolicy->invalidResp(response.result_int())));
+        if (stopIfAborted())
+        {
+            return;
+        }
+        if (!streamResponse)
         {
             readJsonBody();
             return;
@@ -729,12 +886,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         if (!streaming)
         {
             BMCWEB_LOG_ERROR("openStreamFdAndStart: readPipe not initialised");
-            streaming.reset();
-            if (callback)
-            {
-                callback(false, connId, res);
-            }
-            shutdownConn(false);
             return false;
         }
         DuplicatableFileHandle dupHandle(
@@ -743,12 +894,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         {
             BMCWEB_LOG_ERROR("openStreamFdAndStart: dup() failed: {}",
                              std::generic_category().message(errno));
-            streaming.reset();
-            if (callback)
-            {
-                callback(false, connId, res);
-            }
-            shutdownConn(false);
             return false;
         }
         // Close the original read-end now that the dup'd FD is handed to the
@@ -771,11 +916,16 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         {
             res.response.body().setFileSize(streaming->contentLength);
         }
-        if (callback)
-        {
-            callback(true, connId, res);
-        }
+        // Keep attempt/streaming held, but do not invoke a member callable
+        // that a reentrant response handler could destroy.
+        auto responseCallback = std::move(callback);
+        callback = nullptr;
+        Response response = std::move(res);
         res.clear();
+        if (responseCallback)
+        {
+            responseCallback(true, connId, response);
+        }
         return true;
     }
 
@@ -788,7 +938,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         streaming->chunkStallTimer.cancel();
         streaming->chunkStallTimer.expires_after(std::chrono::seconds(120));
         streaming->chunkStallTimer.async_wait(
-            std::bind_front(onChunkStallTimeout, weak_from_this()));
+            std::bind_front(onChunkStallTimeout, attempt));
     }
 
     void startStreamingDeadline()
@@ -800,7 +950,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         streaming->streamingDeadline.cancel();
         streaming->streamingDeadline.expires_after(streamingDeadlineDuration);
         streaming->streamingDeadline.async_wait(
-            std::bind_front(onStreamingDeadlineFired, weak_from_this()));
+            std::bind_front(onStreamingDeadlineFired, attempt));
     }
 
     [[nodiscard]] static std::shared_ptr<std::string> drainParserBodyChunk(
@@ -839,23 +989,32 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             // Buffer is full; yield so the write side can drain it.
             boost::asio::post(
                 sslConn ? sslConn->get_executor() : conn->get_executor(),
-                std::bind_front(&ConnectionInfo::scheduleStreamBodyRead,
-                                shared_from_this()));
+                std::bind_front(
+                    cancellable([self = shared_from_this()](Error ec) {
+                        if (ec)
+                        {
+                            self->finishRelay(ec);
+                            return;
+                        }
+                        self->scheduleStreamBodyRead();
+                    }),
+                    Error{}));
             return;
         }
         if (sslConn)
         {
             sslConn->async_read_some(
                 buffer.prepare(readLimit),
-                std::bind_front(&ConnectionInfo::afterStreamBodyRawRead, this,
-                                shared_from_this()));
+                cancellable(
+                    std::bind_front(&ConnectionInfo::afterStreamBodyRawRead,
+                                    this, shared_from_this())));
         }
         else
         {
-            conn->async_read_some(
-                buffer.prepare(readLimit),
-                std::bind_front(&ConnectionInfo::afterStreamBodyRawRead, this,
-                                shared_from_this()));
+            conn->async_read_some(buffer.prepare(readLimit),
+                                  cancellable(std::bind_front(
+                                      &ConnectionInfo::afterStreamBodyRawRead,
+                                      this, shared_from_this())));
         }
     }
 
@@ -876,9 +1035,10 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         // buffered.
         boost::asio::post(
             sslConn ? sslConn->get_executor() : conn->get_executor(),
-            [self = shared_from_this(), ec, consumed]() {
-                self->afterStreamBodyRead(self, ec, consumed);
-            });
+            std::bind_front(cancellable(std::bind_front(
+                                &ConnectionInfo::afterStreamBodyRead, this,
+                                shared_from_this())),
+                            ec, consumed));
         return true;
     }
 
@@ -900,11 +1060,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                              const boost::beast::error_code& ec,
                              const std::size_t& bytesTransferred)
     {
-        if (ec == boost::asio::error::operation_aborted ||
-            ec == boost::system::errc::operation_canceled)
-        {
-            return;
-        }
         if (!streaming || !parser)
         {
             return;
@@ -916,12 +1071,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                              ec.message());
             // Close write-end without flushing so the client receives a
             // short EOF it can detect, rather than silently truncated data.
-            auto cb = std::move(streaming->onRelayDone);
-            streaming.reset();
-            if (cb)
-            {
-                cb();
-            }
+            finishRelay(ec);
             return;
         }
         bool hadEof = (ec == boost::asio::error::eof);
@@ -956,12 +1106,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                     "afterStreamBodyRead: remote server closed connection "
                     "before transfer complete (EOF mid-stream), closing pipe");
             }
-            auto cb = std::move(streaming->onRelayDone);
-            streaming.reset();
-            if (cb)
-            {
-                cb();
-            }
+            finishRelay(done ? Error{} : Error(http::error::partial_message));
         }
         else
         {
@@ -980,8 +1125,9 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         streaming->byteCount += chunk->size();
         boost::asio::async_write(
             streaming->writePipe, boost::asio::buffer(*chunk),
-            std::bind_front(&ConnectionInfo::afterChunkWrite, this,
-                            shared_from_this(), chunk, done, hadEof));
+            cancellable(
+                std::bind_front(&ConnectionInfo::afterChunkWrite, this,
+                                shared_from_this(), chunk, done, hadEof)));
     }
 
     void afterChunkWrite(const std::shared_ptr<ConnectionInfo>& /*self*/,
@@ -996,13 +1142,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         }
         if (writeEc)
         {
-            // operation_canceled/operation_aborted means the stall timer
-            // already fired and closed the pipe; don't double-close.
-            if (writeEc == boost::system::errc::operation_canceled ||
-                writeEc == boost::asio::error::operation_aborted)
-            {
-                return;
-            }
             if (writeEc == boost::system::errc::broken_pipe)
             {
                 BMCWEB_LOG_ERROR(
@@ -1015,12 +1154,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                 BMCWEB_LOG_ERROR("afterStreamBodyRead pipe write error: {}",
                                  writeEc);
             }
-            auto cb = std::move(streaming->onRelayDone);
-            streaming.reset();
-            if (cb)
-            {
-                cb();
-            }
+            finishRelay(writeEc);
             return;
         }
         if (done || hadEof)
@@ -1040,12 +1174,7 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                     "mid-transfer (EOF), closing pipe after flushing "
                     "last chunk");
             }
-            auto cb = std::move(streaming->onRelayDone);
-            streaming.reset();
-            if (cb)
-            {
-                cb();
-            }
+            finishRelay(done ? Error{} : Error(http::error::partial_message));
         }
         else
         {
@@ -1053,11 +1182,10 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         }
     }
 
-    static void onChunkStallTimeout(
-        const std::weak_ptr<ConnectionInfo>& weakSelf,
-        const boost::system::error_code& ec)
+    static void onChunkStallTimeout(const std::shared_ptr<Attempt>& current,
+                                    const boost::system::error_code& ec)
     {
-        if (ec == boost::asio::error::operation_aborted)
+        if (ec == boost::asio::error::operation_aborted || current->cancelled())
         {
             return;
         }
@@ -1065,51 +1193,35 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         {
             BMCWEB_LOG_ERROR("chunk-stall async_wait failed: {}", ec.message());
         }
-        std::shared_ptr<ConnectionInfo> self = weakSelf.lock();
-        if (self == nullptr)
-        {
-            return;
-        }
-        if (!self->streaming.has_value())
-        {
-            return;
-        }
         BMCWEB_LOG_ERROR("Streaming stall: 120 s without data from upstream {}",
-                         self->host);
-        auto cb = std::move(self->streaming->onRelayDone);
-        self->streaming.reset();
-        if (cb)
-        {
-            cb();
-        }
+                         current->host);
+        current->cancel();
     }
 
     static void onStreamingDeadlineFired(
-        const std::weak_ptr<ConnectionInfo>& weakSelf,
+        const std::shared_ptr<Attempt>& current,
         const boost::system::error_code& ec)
     {
-        if (ec == boost::asio::error::operation_aborted)
-        {
-            return;
-        }
-        std::shared_ptr<ConnectionInfo> self = weakSelf.lock();
-        if (self == nullptr)
-        {
-            return;
-        }
-        if (!self->streaming.has_value())
+        if (ec == boost::asio::error::operation_aborted || current->cancelled())
         {
             return;
         }
         BMCWEB_LOG_ERROR(
             "Streaming deadline ({} min) exceeded for {}, closing pipe",
-            streamingDeadlineDuration.count(), self->host);
-        auto cb = std::move(self->streaming->onRelayDone);
-        self->streaming.reset();
-        if (cb)
+            streamingDeadlineDuration.count(), current->host);
+        current->cancel();
+    }
+    void finishRelay(Error ec = {})
+    {
+        // Relay failures are terminal, never a request replay. The current
+        // child has retired before reaching here.
+        if (ec)
         {
-            cb();
+            shutdownConn(false);
+            finishRequest(false);
+            return;
         }
+        doClose();
     }
     // NVIDIA code end
 
@@ -1117,13 +1229,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                    const boost::beast::error_code& ec,
                    const std::size_t bytesTransferred)
     {
-        // The operation already timed out.  We don't want do continue down
-        // this branch
-        if (ec && ec == boost::asio::error::operation_aborted)
-        {
-            return;
-        }
-
         timer.cancel();
         if (ec && ec != boost::asio::ssl::error::stream_truncated)
         {
@@ -1172,7 +1277,13 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
 
         // Make sure the received response code is valid as defined by
         // the associated retry policy
-        if (connPolicy->invalidResp(respCode))
+        parser_type& thisParser = *parser;
+        Error policyError = connPolicy->invalidResp(respCode);
+        if (stopIfAborted())
+        {
+            return;
+        }
+        if (policyError)
         {
             // The listener failed to receive the Sent-Event
             BMCWEB_LOG_ERROR(
@@ -1191,27 +1302,31 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
 
         // Keep the connection alive if server supports it
         // Else close the connection
-        BMCWEB_LOG_DEBUG("recvMessage() keepalive : {}", parser->keep_alive());
+        BMCWEB_LOG_DEBUG("recvMessage() keepalive : {}",
+                         thisParser.keep_alive());
 
         // Copy the response into a Response object so that it can be
         // processed by the callback function.
-        res.response = parser->release();
-        req.clear();
-        req.body().clear();
-        if (callback != nullptr)
-        {
-            callback(res.response.keep_alive(), connId, res);
-        }
-        else
+        res.response = thisParser.release();
+        if (callback == nullptr)
         {
             BMCWEB_LOG_ERROR("recvMessage() callback is nullptr");
         }
-        res.clear();
+        if (res.response.keep_alive())
+        {
+            finishRequest(true);
+            return;
+        }
+        doClose();
     }
 
-    static void onTimeout(const std::weak_ptr<ConnectionInfo>& weakSelf,
+    static void onTimeout(const std::shared_ptr<Attempt>& current,
                           const boost::system::error_code& ec)
     {
+        if (current->cancelled())
+        {
+            return;
+        }
         if (ec == boost::asio::error::operation_aborted)
         {
             BMCWEB_LOG_DEBUG(
@@ -1224,19 +1339,19 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             // If the timer fails, we need to close the socket anyway, same
             // as if it expired.
         }
-        std::shared_ptr<ConnectionInfo> self = weakSelf.lock();
-        if (self == nullptr)
-        {
-            return;
-        }
-        self->waitAndRetry();
+        current->cancel();
     }
 
     void waitAndRetry()
     {
+        // The failing child has retired. Detach its deadlines and preserve
+        // the body needed for an allowed retry.
+        resetAttempt();
+        res.clear();
         if ((retryCount >= connPolicy->maxRetryAttempts) ||
             (state == ConnState::sslInitFailed))
         {
+            shutdownConn(false);
             BMCWEB_LOG_ERROR("Maximum number of retries reached. {}", host);
             BMCWEB_LOG_DEBUG("Retry policy: {}", connPolicy->retryPolicyAction);
 
@@ -1256,21 +1371,15 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             // Clear req before callback: callback (via sendNext/setConnProps)
             // may enqueue a new request into req before we can clear it,
             // causing that pending request to be silently discarded.
-            req.clear();
-            req.body().clear();
-            if (callback != nullptr)
-            {
-                callback(false, connId, res);
-            }
-            else
+            if (callback == nullptr)
             {
                 BMCWEB_LOG_ERROR("waitAndRetry() callback is nullptr");
             }
-            res.clear();
 
             // Reset the retrycount to zero so that client can try
             // connecting again if needed
             retryCount = 0;
+            finishRequest(false);
             return;
         }
 
@@ -1279,8 +1388,8 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         BMCWEB_LOG_DEBUG("Attempt retry after {} seconds. RetryCount = {}",
                          connPolicy->retryIntervalSecs.count(), retryCount);
         timer.expires_after(connPolicy->retryIntervalSecs);
-        timer.async_wait(std::bind_front(&ConnectionInfo::onTimerDone, this,
-                                         shared_from_this()));
+        timer.async_wait(cancellable(std::bind_front(
+            &ConnectionInfo::onTimerDone, this, shared_from_this())));
     }
 
     void onTimerDone(const std::shared_ptr<ConnectionInfo>& /*self*/,
@@ -1313,6 +1422,11 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
         // async_read and fails immediately with "bad version".
         buffer.clear();
         initializeConnection(host.scheme() == "https");
+        if (state == ConnState::sslInitFailed)
+        {
+            waitAndRetry();
+            return;
+        }
         doResolve();
     }
 
@@ -1320,7 +1434,13 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
     {
         boost::beast::error_code ec;
         conn->shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
-        conn->close();
+        Error ignored;
+        conn->close(ignored);
+        if (streaming)
+        {
+            streaming->writePipe.close(ignored);
+            streaming->readPipe.close(ignored);
+        }
 
         // not_connected happens sometimes so don't bother reporting it.
         if (ec && ec != boost::beast::errc::not_connected)
@@ -1333,31 +1453,13 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             BMCWEB_LOG_DEBUG("{}, id: {} closed gracefully", host, connId);
         }
 
-        if (sslConn)
-        {
-            std::optional<boost::asio::ssl::context> sslCtx =
-                ensuressl::getSSLClientContext(verifyCert);
-            if (!sslCtx)
-            {
-                BMCWEB_LOG_ERROR("prepareSSLContext failed - {} : {} , id: {}",
-                                 host, host.port(), std::to_string(connId));
-                state = ConnState::sslInitFailed;
-                waitAndRetry();
-            }
-            else
-            {
-                sslConn.reset();
-                sslConn.emplace(*conn, *sslCtx);
-                state = ConnState::initialized;
-                setCipherSuiteTLSext();
-            }
-            return;
-        }
-
+        // No abnormal TLS recovery: only restartConnection creates a new
+        // transport, after the previous child has actually retired.
         if (retry)
         {
             // Now let's try to resend the data
             state = ConnState::retry;
+            resetAttempt();
             restartConnection();
         }
         else
@@ -1368,20 +1470,35 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
 
     void doClose(bool retry = false)
     {
+        // Downstream must see pipe EOF before waiting for TLS close_notify.
+        if (streaming)
+        {
+            Error ignored;
+            streaming->writePipe.close(ignored);
+        }
         if (!sslConn)
         {
             shutdownConn(retry);
+            if (!retry)
+            {
+                finishRequest(false);
+            }
             return;
         }
 
-        sslConn->async_shutdown(
-            std::bind_front(&ConnectionInfo::afterSslShutdown, this,
-                            shared_from_this(), retry));
+        auto& stream = *sslConn;
+        resetAttempt();
+        timer.expires_after(std::chrono::seconds(30));
+        timer.async_wait(std::bind_front(onTimeout, attempt));
+        stream.async_shutdown(
+            cancellable(std::bind_front(&ConnectionInfo::afterSslShutdown, this,
+                                        shared_from_this(), retry)));
     }
 
     void afterSslShutdown(const std::shared_ptr<ConnectionInfo>& /*self*/,
                           bool retry, const boost::system::error_code& ec)
     {
+        timer.cancel();
         if (ec)
         {
             BMCWEB_LOG_ERROR("{}, id: {} shutdown failed: {}", host, connId,
@@ -1392,6 +1509,10 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
             BMCWEB_LOG_DEBUG("{}, id: {} closed gracefully", host, connId);
         }
         shutdownConn(retry);
+        if (!retry)
+        {
+            finishRequest(false);
+        }
     }
 
     void setCipherSuiteTLSext()
@@ -1417,7 +1538,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                     "SSL_set_tlsext_host_name {}, id: {} failed: {}", host,
                     connId, ec.message());
                 state = ConnState::sslInitFailed;
-                waitAndRetry();
                 return;
             }
         }
@@ -1436,7 +1556,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                 BMCWEB_LOG_ERROR("set_verify_callback {}, id: {} failed: {}",
                                  host, connId, ec.message());
                 state = ConnState::sslInitFailed;
-                waitAndRetry();
                 return;
             }
         }
@@ -1444,7 +1563,10 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
 
     void initializeConnection(bool ssl)
     {
+        // sslConn refers to the old socket: retire it before replacing conn.
+        sslConn.reset();
         conn = std::make_unique<boost::asio::ip::tcp::socket>(ioc);
+        state = ConnState::initialized;
         if (ssl)
         {
             std::optional<boost::asio::ssl::context> sslCtx =
@@ -1461,7 +1583,6 @@ class ConnectionInfo : public std::enable_shared_from_this<ConnectionInfo>
                 // to next state depending on retry policy set by
                 // subscription.
                 state = ConnState::sslInitFailed;
-                waitAndRetry();
                 return;
             }
             sslConn.emplace(*conn, *sslCtx);
@@ -1523,64 +1644,26 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
     }
 
     // Gets called as part of callback after request is sent
-    // Reuses the connection if there are any requests waiting to be sent
-    // Otherwise closes the connection if it is not a keep-alive
-    void sendNext(bool keepAlive, uint32_t connId)
+    // Reuses available connections if there are any requests waiting to be sent
+    void sendNext()
     {
-        if (connId >= connections.size())
+        for (const auto& conn : connections)
         {
-            BMCWEB_LOG_ERROR("Invalid connId: {} (size: {})", connId,
-                             connections.size());
-            return;
-        }
+            if (requestQueue.empty())
+            {
+                return;
+            }
+            if (!conn || !conn->available())
+            {
+                continue;
+            }
 
-        auto conn = connections[connId];
-        if (!conn)
-        {
-            BMCWEB_LOG_ERROR("Connection at index {} is null", connId);
-            return;
-        }
-
-        // Allow the connection's handler to be deleted
-        // This is needed because of Redfish Aggregation passing an
-        // AsyncResponse shared_ptr to this callback
-        conn->callback = nullptr;
-
-        // Reuse the connection to send the next request in the queue
-        if (!requestQueue.empty())
-        {
             BMCWEB_LOG_DEBUG(
                 "{} requests remaining in queue for {}, reusing connection {}",
-                requestQueue.size(), destIP, connId);
+                requestQueue.size(), destIP, conn->connId);
 
             setConnProps(*conn);
-
-            if (keepAlive)
-            {
-                conn->sendMessage();
-            }
-            else
-            {
-                // Server is not keep-alive enabled so we need to close the
-                // connection and then start over from resolve
-                conn->doClose();
-                conn->restartConnection();
-            }
-            return;
-        }
-
-        // No more messages to send so close the connection if necessary
-        if (keepAlive)
-        {
-            conn->state = ConnState::idle;
-            conn->req.clear();
-            conn->req.body().clear();
-        }
-        else
-        {
-            // Abort the connection since server is not keep-alive enabled
-            conn->state = ConnState::abortConnection;
-            conn->doClose();
+            conn->startRequest(conn->state == ConnState::idle);
         }
     }
 
@@ -1603,9 +1686,7 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
         for (unsigned int i = 0; i < connections.size(); i++)
         {
             auto conn = connections[i];
-            if ((conn->state == ConnState::idle) ||
-                (conn->state == ConnState::initialized) ||
-                (conn->state == ConnState::closed))
+            if (requestQueue.empty() && conn->available())
             {
                 conn->req = std::move(thisReq);
                 conn->callback = std::move(cb);
@@ -1614,14 +1695,13 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
                 if (conn->state == ConnState::idle)
                 {
                     BMCWEB_LOG_DEBUG("Grabbing idle connection {}", commonMsg);
-                    conn->reusedIdleConn = true;
-                    conn->sendMessage();
+                    conn->startRequest(true);
                 }
                 else
                 {
                     BMCWEB_LOG_DEBUG("Reusing existing connection {}",
                                      commonMsg);
-                    conn->restartConnection();
+                    conn->startRequest();
                 }
                 return;
             }
@@ -1635,7 +1715,7 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
             auto conn = addConnection();
             conn->req = std::move(thisReq);
             conn->callback = std::move(cb);
-            conn->doResolve();
+            conn->startRequest();
         }
         else if (requestQueue.size() < maxRequestQueueSize)
         {
@@ -1657,13 +1737,14 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
     // Callback to be called once the request has been sent
     static void afterSendData(const std::weak_ptr<ConnectionPool>& weakSelf,
                               const std::function<void(Response&)>& resHandler,
-                              bool keepAlive, uint32_t connId, Response& res)
+                              bool /*keepAlive*/, uint32_t /*connId*/,
+                              Response& res)
     {
         // Allow provided callback to perform additional processing of the
         // request
         resHandler(res);
 
-        // If requests remain in the queue then we want to reuse this
+        // If requests remain in the queue then we want to reuse an available
         // connection to send the next request
         std::shared_ptr<ConnectionPool> self = weakSelf.lock();
         if (!self)
@@ -1673,32 +1754,7 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
             return;
         }
 
-        // defer sendNext until this connection has finished reading
-        // from the downstream socket (onRelayDone).
-        if (connId >= self->connections.size())
-        {
-            BMCWEB_LOG_ERROR(
-                "afterSendData() bad connection id (out of range) :{}",
-                std::to_string(connId));
-            return;
-        }
-
-        auto conn = self->connections[connId];
-
-        // Clear so ~AsyncResp can fire.
-        conn->callback = nullptr;
-
-        // Body still streaming; sendNext deferred to onRelayDone.
-        if (conn->isBusyStreaming())
-        {
-            BMCWEB_LOG_DEBUG(
-                "afterSendData() deferring idle for conn {} - streaming active",
-                connId);
-            return;
-        }
-        // NVIDIA code ends for streaming
-
-        self->sendNext(keepAlive, connId);
+        self->sendNext();
     }
 
     std::shared_ptr<ConnectionInfo>& addConnection()
@@ -1709,10 +1765,10 @@ class ConnectionPool : public std::enable_shared_from_this<ConnectionPool>
             ioc, id, connPolicy, destIP, verifyCert, newId));
 
         // NVIDIA code starts for streaming
-        ret->onRelayDone = [weakPool = weak_from_this(), newId]() {
+        ret->onRelayDone = [weakPool = weak_from_this()]() {
             if (auto pool = weakPool.lock())
             {
-                pool->sendNext(false, newId);
+                pool->sendNext();
             }
         };
         // NVIDIA code ends for streaming
