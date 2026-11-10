@@ -560,32 +560,24 @@ inline void objectInterfacesToJson(
  * the last callback releases it. The scratch response holds the real
  * response, so the real response is not sent before the copy.
  * @param asyncResp   The SensorCollection response.
- * @param memberId    @odata.id of the expanded member.
+ * @param memberIndex Index of the expanded member in Members. Members is
+ *                    append-only, so the index is stable (names can repeat).
  * @param sensorPath  D-Bus path of the sensor.
  */
 inline void addExpandedMemberRelatedItem(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& memberId, const std::string& sensorPath)
+    size_t memberIndex, const std::string& sensorPath)
 {
     std::shared_ptr<bmcweb::AsyncResp> scratch(
         new bmcweb::AsyncResp(),
         // ast-grep-ignore: long-lambda
-        [asyncResp, memberId](bmcweb::AsyncResp* scratchResp) {
+        [asyncResp, memberIndex](bmcweb::AsyncResp* scratchResp) {
             auto relatedIt = scratchResp->res.jsonValue.find("RelatedItem");
             nlohmann::json& members = asyncResp->res.jsonValue["Members"];
             if (relatedIt != scratchResp->res.jsonValue.end() &&
-                members.is_array())
+                members.is_array() && memberIndex < members.size())
             {
-                for (nlohmann::json& member : members)
-                {
-                    const std::string* id =
-                        member["@odata.id"].get_ptr<const std::string*>();
-                    if (id != nullptr && *id == memberId)
-                    {
-                        member["RelatedItem"] = std::move(*relatedIt);
-                        break;
-                    }
-                }
+                members[memberIndex]["RelatedItem"] = std::move(*relatedIt);
             }
             std::default_delete<bmcweb::AsyncResp>()(scratchResp);
         });
@@ -2165,15 +2157,15 @@ inline void getSensorData(
                                 (*sensorJson)["Status"]["Conditions"] =
                                     nlohmann::json::array();
                             }
-                            const std::string* memberId =
-                                (*sensorJson)["@odata.id"]
-                                    .get_ptr<const std::string*>();
-                            if (memberId != nullptr)
-                            {
-                                addExpandedMemberRelatedItem(
-                                    sensorsAsyncResp->asyncResp, *memberId,
-                                    path);
-                            }
+                            // sensorJson is the last element of Members.
+                            size_t memberIndex =
+                                sensorsAsyncResp->asyncResp->res
+                                    .jsonValue["Members"]
+                                    .size() -
+                                1;
+                            addExpandedMemberRelatedItem(
+                                sensorsAsyncResp->asyncResp, memberIndex,
+                                path);
                         }
                     }
                 }
