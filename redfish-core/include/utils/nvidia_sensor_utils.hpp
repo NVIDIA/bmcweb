@@ -964,6 +964,58 @@ inline void handleSensorPatchAfterSetup(
         });
 }
 
+/**
+ * @brief Adds RelatedItem to one member of an efficiently expanded
+ * SensorCollection, as the individual Sensor GET does.
+ *
+ * getRelatedItemData() writes to the root of the response it is given, so
+ * run it against a scratch response and copy the result into the member once
+ * the last callback releases it. The scratch response holds the real
+ * response, so the real response is not sent before the copy.
+ * @param asyncResp   The SensorCollection response.
+ * @param memberIndex Index of the expanded member in Members. Members is
+ *                    append-only, so the index is stable (names can repeat).
+ * @param sensorPath  D-Bus path of the sensor.
+ */
+inline void addExpandedMemberRelatedItem(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, size_t memberIndex,
+    const std::string& sensorPath)
+{
+    std::shared_ptr<bmcweb::AsyncResp> scratch(
+        new bmcweb::AsyncResp(),
+        // ast-grep-ignore: long-lambda
+        [asyncResp, memberIndex](bmcweb::AsyncResp* scratchResp) {
+            auto relatedIt = scratchResp->res.jsonValue.find("RelatedItem");
+            nlohmann::json& members = asyncResp->res.jsonValue["Members"];
+            if (relatedIt != scratchResp->res.jsonValue.end() &&
+                members.is_array() && memberIndex < members.size())
+            {
+                members[memberIndex]["RelatedItem"] = std::move(*relatedIt);
+            }
+            std::default_delete<bmcweb::AsyncResp>()(scratchResp);
+        });
+    getRelatedItemData(scratch, sensorPath);
+}
+
+/**
+ * @brief Makes the newest member of an efficiently expanded SensorCollection
+ * match the individual Sensor GET: empty Status.Conditions and RelatedItem.
+ * @param asyncResp   The SensorCollection response.
+ * @param sensorPath  D-Bus path of the sensor just appended to Members.
+ */
+inline void completeExpandedMember(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& sensorPath)
+{
+    nlohmann::json& members = asyncResp->res.jsonValue["Members"];
+    size_t memberIndex = members.size() - 1;
+    if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
+    {
+        members[memberIndex]["Status"]["Conditions"] = nlohmann::json::array();
+    }
+    addExpandedMemberRelatedItem(asyncResp, memberIndex, sensorPath);
+}
+
 } // namespace nvidia_sensor_utils
 
 } // namespace redfish

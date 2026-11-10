@@ -551,39 +551,6 @@ inline void objectInterfacesToJson(
     BMCWEB_LOG_DEBUG("Added sensor {}", sensorName);
 }
 
-/**
- * @brief Adds RelatedItem to one member of an efficiently expanded
- * SensorCollection, as the individual Sensor GET does.
- *
- * getRelatedItemData() writes to the root of the response it is given, so
- * run it against a scratch response and copy the result into the member once
- * the last callback releases it. The scratch response holds the real
- * response, so the real response is not sent before the copy.
- * @param asyncResp   The SensorCollection response.
- * @param memberIndex Index of the expanded member in Members. Members is
- *                    append-only, so the index is stable (names can repeat).
- * @param sensorPath  D-Bus path of the sensor.
- */
-inline void addExpandedMemberRelatedItem(
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    size_t memberIndex, const std::string& sensorPath)
-{
-    std::shared_ptr<bmcweb::AsyncResp> scratch(
-        new bmcweb::AsyncResp(),
-        // ast-grep-ignore: long-lambda
-        [asyncResp, memberIndex](bmcweb::AsyncResp* scratchResp) {
-            auto relatedIt = scratchResp->res.jsonValue.find("RelatedItem");
-            nlohmann::json& members = asyncResp->res.jsonValue["Members"];
-            if (relatedIt != scratchResp->res.jsonValue.end() &&
-                members.is_array() && memberIndex < members.size())
-            {
-                members[memberIndex]["RelatedItem"] = std::move(*relatedIt);
-            }
-            std::default_delete<bmcweb::AsyncResp>()(scratchResp);
-        });
-    nvidia_sensor_utils::getRelatedItemData(scratch, sensorPath);
-}
-
 inline void populateFanRedundancy(
     const std::shared_ptr<SensorsAsyncResp>& sensorsAsyncResp)
 {
@@ -2152,20 +2119,8 @@ inline void getSensorData(
                             chassisSubNode ==
                                 sensor_utils::ChassisSubNode::sensorsNode)
                         {
-                            if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
-                            {
-                                (*sensorJson)["Status"]["Conditions"] =
-                                    nlohmann::json::array();
-                            }
-                            // sensorJson is the last element of Members.
-                            size_t memberIndex =
-                                sensorsAsyncResp->asyncResp->res
-                                    .jsonValue["Members"]
-                                    .size() -
-                                1;
-                            addExpandedMemberRelatedItem(
-                                sensorsAsyncResp->asyncResp, memberIndex,
-                                path);
+                            nvidia_sensor_utils::completeExpandedMember(
+                                sensorsAsyncResp->asyncResp, path);
                         }
                     }
                 }
