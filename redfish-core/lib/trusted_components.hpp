@@ -232,23 +232,22 @@ inline void trustedComponentGetAllProperties(
             }
             for (const auto& [propertyName, propertyVariant] : propertiesList)
             {
-                if (propertyName == "Manufacturer" &&
-                    std::holds_alternative<std::string>(propertyVariant))
+                const std::string* value =
+                    std::get_if<std::string>(&propertyVariant);
+                if (propertyName == "Manufacturer")
                 {
-                    asyncResp->res.jsonValue["Manufacturer"] =
-                        std::get<std::string>(propertyVariant);
+                    mapValidOrNull(asyncResp->res.jsonValue, "Manufacturer",
+                                   value);
                 }
-                else if (propertyName == "PrettyName" &&
-                         std::holds_alternative<std::string>(propertyVariant))
+                else if (propertyName == "PrettyName")
                 {
-                    asyncResp->res.jsonValue["Description"] =
-                        std::get<std::string>(propertyVariant);
+                    mapValidOrNull(asyncResp->res.jsonValue, "Description",
+                                   value);
                 }
-                else if (propertyName == "Version" &&
-                         std::holds_alternative<std::string>(propertyVariant))
+                else if (propertyName == "Version")
                 {
-                    asyncResp->res.jsonValue["FirmwareVersion"] =
-                        std::get<std::string>(propertyVariant);
+                    mapValidOrNull(asyncResp->res.jsonValue, "FirmwareVersion",
+                                   value);
                 }
             }
         });

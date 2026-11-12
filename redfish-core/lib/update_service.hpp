@@ -1760,7 +1760,8 @@ inline void handleUpdateServiceFirmwareInventoryGetCallback(
                         }
                     }
 
-                    asyncResp->res.jsonValue["Version"] = *version;
+                    mapValidOrNull(asyncResp->res.jsonValue, "Version",
+                                   version);
 
                     // swInvPurpose is of format:
                     // xyz.openbmc_project.Software.Version.VersionPurpose.ABC
