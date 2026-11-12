@@ -22,16 +22,20 @@
 #include "dbus_utility.hpp"
 #include "dbus_utils.hpp"
 #include "error_messages.hpp"
+#include "generated/enums/resource.hpp"
 #include "logging.hpp"
 #include "str_utility.hpp"
+#include "utils/dbus_utils.hpp"
 
 #include <boost/container/flat_map.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/url/format.hpp>
 #include <sdbusplus/asio/property.hpp>
+#include <sdbusplus/unpack_properties.hpp>
 
 #include <array>
 #include <cerrno>
+#include <format>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -46,6 +50,95 @@ inline void getValidPowerSupplyPath(
                        const std::string& service)>&& callback);
 namespace nvidia_power_supply_utils
 {
+
+// Fault indicators the backend may associate with a power supply. Each is a
+// state object with Health and Availability decorators. The worst available
+// one is folded into the resource Status; Health only worsens here, so the
+// order the asynchronous reads complete in does not matter.
+constexpr std::array<std::string_view, 4> faultAssociations = {
+    "over_current", "over_voltage", "under_voltage", "over_temperature"};
+
+inline void afterPowerSupplyFaultProperties(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec,
+    const dbus::utility::DBusPropertiesMap& properties)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_DEBUG("Power supply fault object read failed: {}", ec);
+        return;
+    }
+    const bool* available = nullptr;
+    const std::string* health = nullptr;
+    const bool success = sdbusplus::unpackPropertiesNoThrow(
+        dbus_utils::UnpackErrorPrinter(), properties, "Available", available,
+        "Health", health);
+    // An unavailable sample is not a fault.
+    if (!success || health == nullptr || (available != nullptr && !*available))
+    {
+        return;
+    }
+    nlohmann::json& status = asyncResp->res.jsonValue["Status"];
+    if (health->ends_with(".Critical"))
+    {
+        status["Health"] = resource::Health::Critical;
+    }
+    else if (health->ends_with(".Warning") &&
+             status.value("Health", "") != "Critical")
+    {
+        status["Health"] = resource::Health::Warning;
+    }
+}
+
+inline void afterPowerSupplyFaultObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& path, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec || object.empty())
+    {
+        return;
+    }
+    dbus::utility::getAllProperties(
+        object.front().first, path, "",
+        std::bind_front(afterPowerSupplyFaultProperties, asyncResp));
+}
+
+inline void afterPowerSupplyFaultEndpoints(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    if (ec)
+    {
+        // The association is optional.
+        return;
+    }
+    constexpr std::array<std::string_view, 1> interfaces = {
+        "xyz.openbmc_project.State.Decorator.Health"};
+    for (const std::string& path : endpoints)
+    {
+        dbus::utility::getDbusObject(
+            path, interfaces,
+            std::bind_front(afterPowerSupplyFaultObject, asyncResp, path));
+    }
+}
+
+/**
+ * @brief Fold the fault indicators the backend associates with the power
+ * supply into Status.Health
+ */
+inline void getNvidiaPowerSupplyFaultHealth(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& path)
+{
+    for (std::string_view association : faultAssociations)
+    {
+        dbus::utility::getAssociationEndPoints(
+            std::format("{}/{}", path, association),
+            std::bind_front(afterPowerSupplyFaultEndpoints, asyncResp));
+    }
+}
 
 /**
  * @brief Fill or override properties of power supply uri
@@ -83,6 +176,7 @@ inline void getNvidiaPowerSupply(
     std::string powerSupplyMetricURI = powerSupplyURI;
     powerSupplyMetricURI += "/Metrics";
     asyncResp->res.jsonValue["Metrics"] = {{"@odata.id", powerSupplyMetricURI}};
+    getNvidiaPowerSupplyFaultHealth(asyncResp, path);
 }
 
 inline void handleNvidiaPowerSupplySensorProperties(
