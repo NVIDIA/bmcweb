@@ -438,12 +438,8 @@ static inline void getPCIeDevice(
             const std::string& propertyName = property.first;
             if (propertyName == "Manufacturer")
             {
-                const std::string* value =
-                    std::get_if<std::string>(&property.second);
-                if (value != nullptr)
-                {
-                    asyncResp->res.jsonValue[propertyName] = *value;
-                }
+                mapValidOrNull(asyncResp->res.jsonValue, propertyName,
+                               std::get_if<std::string>(&property.second));
             }
             else if (propertyName == "DeviceType")
             {

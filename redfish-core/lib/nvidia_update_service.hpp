@@ -3052,13 +3052,9 @@ inline void handleUpdateServiceSoftwareInventoryGet(
                             }
                             else if (property.first == "Version")
                             {
-                                const std::string* version =
-                                    std::get_if<std::string>(&property.second);
-                                if (version != nullptr)
-                                {
-                                    asyncResp->res.jsonValue["Version"] =
-                                        *version;
-                                }
+                                mapValidOrNull(
+                                    asyncResp->res.jsonValue, "Version",
+                                    std::get_if<std::string>(&property.second));
                             }
                             else if (property.first == "Functional")
                             {
