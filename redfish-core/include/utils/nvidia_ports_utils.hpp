@@ -12,6 +12,8 @@
 #include "ports.hpp"
 #include "utils/dbus_utils.hpp"
 
+#include <asm-generic/errno.h>
+
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
@@ -261,7 +263,7 @@ inline void getLldpRawFrame(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                                          gec.message());
                         return;
                     }
-                    // removeLldpDefaultsOnNonLldpPort() may have removed
+                    // removeLldpDefaultFields() may have removed
                     // Oem.Nvidia; keep its @odata.type when writing into it.
                     ensureNvidiaPortOemBlock(asyncResp);
                     asyncResp->res
@@ -324,25 +326,18 @@ inline void getLldpStatus(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
 }
 
 /**
- * @brief Remove the LLDP defaults from the JSON of an NVLink or PCIe port.
+ * @brief Remove the LLDP fields that still hold the defaults from the JSON of
+ * a port.
  *
  * getLldpStatus() writes the mandatory LLDP fields with empty defaults on
- * every NetworkAdapter port, before the port protocol is known. NVLink and
- * PCIe links carry no LLDP frames, so nothing replaces these defaults on
- * such a port. Only fields that still hold the defaults are removed, so
- * LLDP data read from D-Bus is kept. Other protocols are not changed.
+ * every NetworkAdapter port. Only fields that still hold the defaults are
+ * removed, so LLDP data read from D-Bus and other keys are kept.
  *
- * @param json         Port resource JSON.
- * @param portProtocol Redfish PortProtocol value of the port.
+ * @param json Port resource JSON.
  */
-inline void removeLldpDefaultsFromPortJson(nlohmann::json& json,
-                                           std::string_view portProtocol)
+inline void removeLldpDefaultFields(nlohmann::json& json)
 {
     if (!json.is_object())
-    {
-        return;
-    }
-    if (portProtocol != "NVLink" && portProtocol != "PCIe")
     {
         return;
     }
@@ -410,6 +405,79 @@ inline void removeLldpDefaultsFromPortJson(nlohmann::json& json,
 }
 
 /**
+ * @brief Remove the LLDP defaults from the JSON of an NVLink or PCIe port.
+ *
+ * getLldpStatus() writes the LLDP defaults before the port protocol is known.
+ * NVLink and PCIe links carry no LLDP frames, so nothing replaces these
+ * defaults on such a port. Other protocols are not changed.
+ *
+ * @param json         Port resource JSON.
+ * @param portProtocol Redfish PortProtocol value of the port.
+ */
+inline void removeLldpDefaultsFromPortJson(nlohmann::json& json,
+                                           std::string_view portProtocol)
+{
+    if (portProtocol != "NVLink" && portProtocol != "PCIe")
+    {
+        return;
+    }
+    removeLldpDefaultFields(json);
+}
+
+/**
+ * @brief Remove the LLDP defaults from the JSON of a port whose
+ * NetworkAdapter has no LLDP mode settings.
+ *
+ * nsmd creates the com.nvidia.Network.LLDP.Modes object, with its
+ * lldp_mode_settings association on the NetworkAdapter, and the LLDP data
+ * objects of the ports only when the adapter config turns on LLDP (device
+ * mode 24). Without that association no LLDP data can arrive, so only the
+ * defaults from getLldpStatus() would be shown.
+ *
+ * @param json      Port resource JSON.
+ * @param ec        Error of the lldp_mode_settings association lookup.
+ * @param endpoints Endpoints of that association.
+ */
+inline void removeLldpDefaultsWithoutLldpModes(
+    nlohmann::json& json, const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    if (ec && ec.value() != EBADR)
+    {
+        // Only EBADR says the association does not exist. Keep the JSON when
+        // the lookup failed for another reason.
+        return;
+    }
+    if (!ec && !endpoints.empty())
+    {
+        // The adapter has LLDP mode settings: LLDP is turned on.
+        return;
+    }
+    removeLldpDefaultFields(json);
+}
+
+/**
+ * @brief Apply the nvidia-port-lldp-defaults option to a port whose
+ * NetworkAdapter has no LLDP mode settings.
+ *
+ * The option is enabled by default, so the LLDP defaults stay as before. A
+ * platform whose NICs never turn on LLDP disables it to remove them.
+ *
+ * @param json      Port resource JSON.
+ * @param ec        Error of the lldp_mode_settings association lookup.
+ * @param endpoints Endpoints of that association.
+ */
+inline void applyPortLldpDefaultsOption(
+    nlohmann::json& json, const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& endpoints)
+{
+    if constexpr (!BMCWEB_NVIDIA_PORT_LLDP_DEFAULTS)
+    {
+        removeLldpDefaultsWithoutLldpModes(json, ec, endpoints);
+    }
+}
+
+/**
  * @brief NVIDIA hook for getPortData(): drop the LLDP defaults on NVLink and
  * PCIe ports.
  *
@@ -429,6 +497,12 @@ inline void removeLldpDefaultsOnNonLldpPort(
 
 /**
  * @brief Compute Ethernet.LLDPEnabled from parent NetworkAdapter LLDP modes.
+ *
+ * When the NetworkAdapter has no LLDP mode settings and the
+ * nvidia-port-lldp-defaults option is disabled, drop the LLDP defaults of
+ * the port instead. populatePortLldpData() calls getLldpStatus() right
+ * after this starts the lookup, so the defaults are in the response when
+ * the reply arrives.
  */
 inline void getLldpEnabledFromParent(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
@@ -444,6 +518,8 @@ inline void getLldpEnabledFromParent(
             {
                 BMCWEB_LOG_DEBUG(
                     "No lldp_mode_settings endpoints: skipping LLDPEnabled");
+                applyPortLldpDefaultsOption(asyncResp->res.jsonValue, ec,
+                                            endpoints);
                 return;
             }
 

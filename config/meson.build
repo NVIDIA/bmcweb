@@ -110,6 +110,7 @@ feature_options = [
     'nvidia-uuid-from-platform-chassis-name',
     'nvidia-sma-chassis-powerstate',
     'nvidia-nst-security-policy',
+    'nvidia-port-lldp-defaults',
     'patch-ssh',
     'platform-metrics',
     'power-control-type-percentage',
