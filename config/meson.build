@@ -133,6 +133,7 @@ feature_options = [
     'nvidia-retimer-debugmode',
     'nvidia-uuid-from-platform-chassis-name',
     'nvidia-sma-chassis-powerstate',
+    'nvidia-port-lldp-defaults',
     'nvidia-host-management-network-access',
     'manager-usb-ports',
     'nvidia-nst-security-policy',

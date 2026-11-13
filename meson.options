@@ -788,6 +788,12 @@ option(
     description: 'Report PowerState on NvidiaSMAChassis chassis. SMA chassis have no power state of their own, so the value is the host chassis0 power state.',
 )
 option(
+    'nvidia-port-lldp-defaults',
+    type: 'feature',
+    value: 'enabled',
+    description: 'Keep the empty LLDP default fields (Ethernet.LLDPReceive, Ethernet.LLDPTransmit, Oem.Nvidia.LLDP) on the ports of a NetworkAdapter that has no LLDP mode settings. When disabled, they are removed.',
+)
+option(
     'nvidia-host-management-network-access',
     type: 'feature',
     value: 'disabled',
