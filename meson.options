@@ -215,6 +215,17 @@ option(
                     under /redfish/v1/Systems/system/''',
 )
 
+# BMCWEB_NVIDIA_NST_SECURITY_POLICY
+option(
+    'nvidia-nst-security-policy',
+    type: 'feature',
+    value: 'disabled',
+    description: '''Enable the Manager SecurityPolicy resource with the
+                    certificates trusted when the manager is the TLS client.
+                    Paths are under
+                    /redfish/v1/Managers/<redfish-manager-uri-name>/SecurityPolicy''',
+)
+
 # BMCWEB_REDFISH_MANAGER_URI_NAME
 option(
     'redfish-manager-uri-name',

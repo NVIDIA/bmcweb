@@ -135,6 +135,7 @@ feature_options = [
     'nvidia-sma-chassis-powerstate',
     'nvidia-host-management-network-access',
     'manager-usb-ports',
+    'nvidia-nst-security-policy',
     'patch-ssh',
     'platform-metrics',
     'power-control-type-percentage',
