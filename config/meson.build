@@ -109,6 +109,7 @@ feature_options = [
     'nvidia-retimer-debugmode',
     'nvidia-uuid-from-platform-chassis-name',
     'nvidia-sma-chassis-powerstate',
+    'nvidia-nst-security-policy',
     'patch-ssh',
     'platform-metrics',
     'power-control-type-percentage',

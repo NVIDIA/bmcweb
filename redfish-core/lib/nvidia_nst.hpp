@@ -117,6 +117,11 @@
  * object's AllowedTransports with PropertyValueNotInList naming the
  * scheme; TelemetryEnabled true with no destination with
  * PropertyValueConflict naming both properties.
+ *
+ * With nvidia-nst-security-policy enabled, the certificate authorities the
+ * gateway trusts for the listener are managed at
+ * /redfish/v1/Managers/<id>/SecurityPolicy/TLS/Client/TrustedCertificates,
+ * backed by the certificate manager's truststoreTlsClient store.
  */
 #pragma once
 
@@ -132,6 +137,7 @@
 #include "nvidia_nst_status.hpp"
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
+#include "security_policy.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
 
@@ -169,6 +175,14 @@ namespace nvidia_nst
 {
 
 constexpr const char* settingsService = "xyz.openbmc_project.Settings";
+
+// The trust store for CAs the BMC trusts as a TLS client, kept apart from the
+// Redfish truststore used for bmcweb login and LDAP: a certificate installed
+// there must not be trusted for the connection to the listener.
+constexpr std::string_view truststoreService =
+    "xyz.openbmc_project.Certs.Manager.Authority.TruststoreTlsClient";
+constexpr std::string_view truststorePath =
+    "/xyz/openbmc_project/certs/authority/truststoreTlsClient";
 
 // one object per interface; the ingress object is on a gateway Manager only
 constexpr const char* telemetryPath =
@@ -1227,6 +1241,12 @@ inline void requestRoutesNvidiaNst(App& app)
         .privileges(redfish::privileges::patchManager)
         .methods(boost::beast::http::verb::patch)(
             std::bind_front(nvidia_nst::handleNstPatch, std::ref(app)));
+    if constexpr (BMCWEB_NVIDIA_NST_SECURITY_POLICY)
+    {
+        requestRoutesSecurityPolicy(app,
+                                    {.service = nvidia_nst::truststoreService,
+                                     .path = nvidia_nst::truststorePath});
+    }
 }
 
 } // namespace redfish
