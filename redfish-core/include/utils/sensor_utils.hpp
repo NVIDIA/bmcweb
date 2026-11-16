@@ -353,12 +353,13 @@ inline std::string getHealth(nlohmann::json& sensorJson,
     const bool* criticalAlarmLow = nullptr;
     const bool* warningAlarmHigh = nullptr;
     const bool* warningAlarmLow = nullptr;
+    const bool* functional = nullptr;
 
     const bool success = sdbusplus::unpackPropertiesNoThrow(
         dbus_utils::UnpackErrorPrinter(), valuesDict, "CriticalAlarmHigh",
         criticalAlarmHigh, "CriticalAlarmLow", criticalAlarmLow,
         "WarningAlarmHigh", warningAlarmHigh, "WarningAlarmLow",
-        warningAlarmLow);
+        warningAlarmLow, "Functional", functional);
 
     if (success)
     {
@@ -372,6 +373,13 @@ inline std::string getHealth(nlohmann::json& sensorJson,
 
     // Check if associated inventory item is not functional
     if ((inventoryItem != nullptr) && !(inventoryItem->isFunctional))
+    {
+        return "Critical";
+    }
+
+    // A sensor fault is critical even when a warning alarm is also set.
+    // State is handled separately by objectPropertiesToJson().
+    if (success && functional != nullptr && !*functional)
     {
         return "Critical";
     }
@@ -502,14 +510,12 @@ inline void objectPropertiesToJson(
         sensorJson["Status"]["Health"] =
             getHealth(sensorJson, propertiesDict, inventoryItem);
 
-        if (success)
+        // Explicit unavailability retains UnavailableOffline (or inventory
+        // Absent). Preserve the existing fault-state mapping for otherwise
+        // available sensors.
+        if (success && available && functional != nullptr && !*functional)
         {
-            // Check if sensor is functional
-            if (functional != nullptr && !*functional)
-            {
-                sensorJson["Status"]["State"] = resource::State::Absent;
-                sensorJson["Status"]["Health"] = "Critical";
-            }
+            sensorJson["Status"]["State"] = resource::State::Absent;
         }
 
         if (chassisSubNode == ChassisSubNode::sensorsNode)
