@@ -508,5 +508,57 @@ TEST_F(MultipartTest, callbacksAreCalledCorrectly)
     EXPECT_EQ(parser.mime_fields[0].content, "");
 }
 
+TEST(MultipartTestChunked, streamedDataMatchesForAnyChunkSize)
+{
+    std::string data1;
+    std::string data2;
+    for (size_t i = 0; i < 1000; i++)
+    {
+        data1 += std::to_string(i);
+        data2 += "\r\n----XX-\r\n----X\r\n----XX" + std::to_string(i);
+    }
+    const std::string body =
+        "----XX\r\n"
+        "Content-Disposition: form-data; name=\"Test1\"\r\n\r\n" +
+        data1 +
+        "\r\n----XX\r\n"
+        "Content-Disposition: form-data; name=\"Test2\"\r\n\r\n" +
+        data2 + "\r\n----XX--\r\n";
+
+    for (size_t chunkSize : {1UZ, 7UZ, 4096UZ, 8192UZ, body.size()})
+    {
+        std::vector<std::string> parts;
+        std::vector<size_t> remainingLengths;
+        MultipartParserStreamingCallbacks callbacks;
+        callbacks.onHeadersComplete =
+            [&parts, &remainingLengths](const boost::beast::http::fields&,
+                                        size_t remainingBodyLength) {
+                parts.emplace_back();
+                remainingLengths.push_back(remainingBodyLength);
+            };
+        callbacks.onDataAvailable = [&parts](std::string_view data) {
+            parts.back() += data;
+        };
+        MultipartParser parser(body.size());
+        parser.callbacks = std::move(callbacks);
+        ASSERT_EQ(parser.start("multipart/form-data; boundary=--XX"),
+                  ParserError::PARSER_SUCCESS);
+
+        std::string_view remaining = body;
+        while (!remaining.empty())
+        {
+            std::string_view chunk = remaining.substr(0, chunkSize);
+            remaining.remove_prefix(chunk.size());
+            ASSERT_EQ(parser.parsePart(chunk), ParserError::PARSER_SUCCESS);
+        }
+        EXPECT_EQ(parser.finish(), ParserError::PARSER_SUCCESS);
+
+        ASSERT_EQ(parts.size(), 2U);
+        EXPECT_EQ(parts[0], data1);
+        EXPECT_EQ(parts[1], data2);
+        EXPECT_EQ(remainingLengths[1], data2.size());
+    }
+}
+
 // Nvidia code ends here
 } // namespace

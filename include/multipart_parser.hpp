@@ -149,8 +149,9 @@ class MultipartParser
     {
         // Nvidia code starts here
         // BMCWEB_LOG_DEBUG("Parsing {} bytes", buffer.size());
-        for (const char c : buffer)
+        for (size_t pos = 0; pos < buffer.size(); pos++)
         {
+            const char c = buffer[pos];
             parsedCount++;
             // BMCWEB_LOG_DEBUG("State: {}", static_cast<int>(state));
             // Nvidia code ends here
@@ -332,11 +333,34 @@ class MultipartParser
                 {
                     // Nvidia code starts here
                     std::string& content = mime_fields.back().content;
-                    content += c;
-                    if (content.ends_with(boundary))
+                    // Take the rest of the buffer, up to the end of the first
+                    // boundary that ends in it. A boundary can start in the
+                    // content taken before and end in this buffer. Take at
+                    // most one HTTP/1.1 read (8 KB) per step, so a large
+                    // HTTP/2 burst does not grow the content.
+                    std::string_view rest = buffer.substr(pos, 8192);
+                    const size_t kept =
+                        std::min(content.size(), boundary.size() - 1);
+                    std::string edge = content.substr(content.size() - kept);
+                    edge += rest.substr(0, boundary.size() - 1);
+                    size_t end = edge.find(boundary);
+                    if (end != std::string::npos)
                     {
+                        end += boundary.size() - kept;
+                    }
+                    else if (end = rest.find(boundary);
+                             end != std::string_view::npos)
+                    {
+                        end += boundary.size();
+                    }
+                    if (end != std::string_view::npos)
+                    {
+                        rest = rest.substr(0, end);
                         state = State::FIRST_BOUNDARY_CHAR;
                     }
+                    content += rest;
+                    pos += rest.size() - 1;
+                    parsedCount += rest.size() - 1;
                     if (content.size() > 4096 && callbacks)
                     {
                         if (callbacks->onDataAvailable)
