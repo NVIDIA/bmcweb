@@ -793,5 +793,112 @@ TEST(GetFanPercent, Fail)
     percentValue.reset();
 }
 
+TEST(SensorFunctionalHealth, FaultIsCriticalAndPreservesAvailabilityState)
+{
+    nlohmann::json sensorJson;
+    dbus::utility::DBusPropertiesMap properties = {
+        {"Available", false}, {"Functional", false}, {"Value", 0.0}};
+    objectPropertiesToJson("LeakDetector", "voltage",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           nullptr);
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+    EXPECT_EQ(sensorJson["Status"]["State"], "UnavailableOffline");
+    EXPECT_EQ(sensorJson["Reading"], 0.0);
+}
+
+TEST(SensorFunctionalHealth, FaultOverridesWarningAlarm)
+{
+    nlohmann::json sensorJson;
+    dbus::utility::DBusPropertiesMap properties = {{"Functional", false},
+                                                   {"WarningAlarmLow", true}};
+    sensorJson["Status"]["Health"] = getHealth(sensorJson, properties, nullptr);
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+}
+
+TEST(SensorFunctionalHealth, FaultOverridesExistingWarning)
+{
+    nlohmann::json sensorJson;
+    sensorJson["Status"]["Health"] = "Warning";
+    dbus::utility::DBusPropertiesMap properties = {{"Functional", false}};
+    sensorJson["Status"]["Health"] = getHealth(sensorJson, properties, nullptr);
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+}
+
+TEST(SensorFunctionalHealth, FaultDoesNotChangeAbsentInventoryState)
+{
+    nlohmann::json sensorJson;
+    InventoryItem inventory("/xyz/openbmc_project/inventory/LeakDetector");
+    inventory.isPresent = false;
+    dbus::utility::DBusPropertiesMap properties = {{"Available", false},
+                                                   {"Functional", false}};
+    objectPropertiesToJson("LeakDetector", "voltage",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           &inventory);
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+    EXPECT_EQ(sensorJson["Status"]["State"], "Absent");
+}
+
+TEST(SensorFunctionalHealth, HealthyAndMissingFunctionalRemainOK)
+{
+    for (const dbus::utility::DBusPropertiesMap& properties :
+         {dbus::utility::DBusPropertiesMap{},
+          dbus::utility::DBusPropertiesMap{{"Functional", true}}})
+    {
+        nlohmann::json sensorJson;
+        sensorJson["Status"]["Health"] =
+            getHealth(sensorJson, properties, nullptr);
+        EXPECT_EQ(sensorJson["Status"]["Health"], "OK");
+    }
+}
+
+TEST(SensorFunctionalHealth, HealthySensorPreservesThresholdAndAggregateHealth)
+{
+    for (const char* health : {"Warning", "Critical"})
+    {
+        nlohmann::json sensorJson;
+        sensorJson["Status"]["Health"] = health;
+        dbus::utility::DBusPropertiesMap properties = {{"Functional", true}};
+        sensorJson["Status"]["Health"] =
+            getHealth(sensorJson, properties, nullptr);
+        EXPECT_EQ(sensorJson["Status"]["Health"], health);
+    }
+    for (const char* alarm : {"CriticalAlarmLow", "CriticalAlarmHigh"})
+    {
+        nlohmann::json sensorJson;
+        dbus::utility::DBusPropertiesMap properties = {{"Functional", true},
+                                                       {alarm, true}};
+        sensorJson["Status"]["Health"] =
+            getHealth(sensorJson, properties, nullptr);
+        EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+    }
+}
+
+TEST(SensorFunctionalHealth, FaultRetainsAbsentWhenAvailabilityIsNotFalse)
+{
+    for (const dbus::utility::DBusPropertiesMap& properties :
+         {dbus::utility::DBusPropertiesMap{{"Functional", false}},
+          dbus::utility::DBusPropertiesMap{{"Available", true},
+                                           {"Functional", false}}})
+    {
+        nlohmann::json sensorJson;
+        fillSensorStatus(properties, sensorJson, nullptr);
+        EXPECT_EQ(sensorJson["Status"]["State"], "Absent");
+        EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+    }
+}
+
+TEST(SensorFunctionalHealth, RecoveredSensorReturnsToEnabledOK)
+{
+    // Each GET builds a fresh response after the producer recovers.
+    nlohmann::json sensorJson;
+    dbus::utility::DBusPropertiesMap properties = {
+        {"Available", true}, {"Functional", true}, {"Value", 2.0}};
+    objectPropertiesToJson("LeakDetector", "voltage",
+                           ChassisSubNode::sensorsNode, properties, sensorJson,
+                           nullptr);
+    EXPECT_EQ(sensorJson["Status"]["Health"], "OK");
+    EXPECT_EQ(sensorJson["Status"]["State"], "Enabled");
+}
+
 } // namespace
 } // namespace redfish::sensor_utils

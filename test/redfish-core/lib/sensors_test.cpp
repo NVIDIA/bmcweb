@@ -37,6 +37,27 @@ TEST(ObjectInterfacesToJson, NonFunctionalSensorIsAbsentAndCritical)
     EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
 }
 
+TEST(ObjectInterfacesToJson, UnavailableFaultRetainsStateAndCriticalHealth)
+{
+    dbus::utility::DBusInterfacesMap interfaces;
+    interfaces.emplace_back(
+        "xyz.openbmc_project.State.Decorator.OperationalStatus",
+        dbus::utility::DBusPropertiesMap{{"Functional", false}});
+    interfaces.emplace_back(
+        "xyz.openbmc_project.State.Decorator.Availability",
+        dbus::utility::DBusPropertiesMap{{"Available", false}});
+    interfaces.emplace_back("xyz.openbmc_project.Sensor.Value",
+                            dbus::utility::DBusPropertiesMap{{"Value", 0.0}});
+
+    nlohmann::json sensorJson;
+    objectInterfacesToJson("LeakDetector", "voltage",
+                           sensor_utils::ChassisSubNode::sensorsNode,
+                           interfaces, sensorJson, nullptr);
+    EXPECT_EQ(sensorJson["Reading"], 0.0);
+    EXPECT_EQ(sensorJson["Status"]["State"], "UnavailableOffline");
+    EXPECT_EQ(sensorJson["Status"]["Health"], "Critical");
+}
+
 TEST(ObjectInterfacesToJson, UnavailableSensorIsUnavailableOffline)
 {
     dbus::utility::DBusInterfacesMap interfaces;
