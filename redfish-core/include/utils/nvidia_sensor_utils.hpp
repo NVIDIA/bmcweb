@@ -981,18 +981,18 @@ inline void addExpandedMemberRelatedItem(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, size_t memberIndex,
     const std::string& sensorPath)
 {
-    std::shared_ptr<bmcweb::AsyncResp> scratch(
-        new bmcweb::AsyncResp(),
-        // ast-grep-ignore: long-lambda
-        [asyncResp, memberIndex](bmcweb::AsyncResp* scratchResp) {
-            auto relatedIt = scratchResp->res.jsonValue.find("RelatedItem");
+    auto scratch = std::make_shared<bmcweb::AsyncResp>();
+    // Runs when the last getRelatedItemData() callback releases scratch. The
+    // handler holds asyncResp, so the real response outlives the copy.
+    scratch->res.setCompleteRequestHandler(
+        [asyncResp, memberIndex](crow::Response& scratchRes) {
+            auto relatedIt = scratchRes.jsonValue.find("RelatedItem");
             nlohmann::json& members = asyncResp->res.jsonValue["Members"];
-            if (relatedIt != scratchResp->res.jsonValue.end() &&
-                members.is_array() && memberIndex < members.size())
+            if (relatedIt != scratchRes.jsonValue.end() && members.is_array() &&
+                memberIndex < members.size())
             {
                 members[memberIndex]["RelatedItem"] = std::move(*relatedIt);
             }
-            std::default_delete<bmcweb::AsyncResp>()(scratchResp);
         });
     getRelatedItemData(scratch, sensorPath);
 }
@@ -1008,6 +1008,12 @@ inline void completeExpandedMember(
     const std::string& sensorPath)
 {
     nlohmann::json& members = asyncResp->res.jsonValue["Members"];
+    if (!members.is_array() || members.empty())
+    {
+        return;
+    }
+    // The caller has just appended this sensor, so it is the last member.
+    // Members is append-only, so the index stays valid for the async lookup.
     size_t memberIndex = members.size() - 1;
     if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
     {
