@@ -3235,7 +3235,7 @@ inline resource::State toSwInvStatusState(GpuDriverLoaded loaded)
  * @brief Map the PState.PState D-Bus enum string to the Redfish
  *        Oem.Nvidia.PState value ("P0".."P15").
  *
- * @return "P<N>" for P0..P15, std::nullopt for Unknown, NotApplicable or any
+ * @return "P<N>" for P0..P15, std::nullopt for Unknown or any
  *         unrecognized value (rendered as JSON null)
  */
 inline std::optional<std::string> toPStateString(const std::string& state)

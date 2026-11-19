@@ -547,8 +547,8 @@ constexpr const char* kDriverNotLoaded =
 constexpr const char* kDriverUnknown =
     "com.nvidia.Gpu.DriverState.DriverStateType.Unknown";
 constexpr const char* kPStateP5 = "com.nvidia.Gpu.PState.PStateType.P5";
-constexpr const char* kPStateNotApplicable =
-    "com.nvidia.Gpu.PState.PStateType.NotApplicable";
+constexpr const char* kPStateUnknown =
+    "com.nvidia.Gpu.PState.PStateType.Unknown";
 
 TEST(ApplyGpuPStateDriverGating, DriverLoadedAndKnownPState)
 {
@@ -612,16 +612,16 @@ TEST(ApplyGpuPStateDriverGating, DriverInterfaceMissingKeepsPStateNull)
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
-TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateNotApplicable)
+TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateUnknownIsNull)
 {
-    // Driver reads Loaded but nsmd still publishes NotApplicable (its
-    // driver-not-loaded value) because the two reads raced. NotApplicable
-    // is not a Redfish PStateType member, so PState must be null.
+    // Driver reads Loaded but nsmd still publishes Unknown (its
+    // driver-not-loaded value) because the two reads raced. Unknown is
+    // not a Redfish PStateType member, so PState must be null.
     GpuPStateDriverState s;
     s.driverStatus = GpuPStateDriverState::Status::Value;
     s.driverRaw = kDriverLoaded;
     s.pstateStatus = GpuPStateDriverState::Status::Value;
-    s.pstateRaw = kPStateNotApplicable;
+    s.pstateRaw = kPStateUnknown;
 
     nlohmann::json nvidia = nlohmann::json::object();
     applyGpuPStateDriverGating(nvidia, s);
