@@ -513,6 +513,7 @@ class Connection :
             [self(shared_from_this())](crow::Response& thisRes) {
                 self->completeRequest(thisRes);
             });
+        asyncResp->res.markSentToClient();
         std::string_view expectedEtag =
             req->getHeaderValue(boost::beast::http::field::if_none_match);
         if (!expectedEtag.empty())

@@ -670,6 +670,7 @@ class HTTP2Connection :
 
         auto asyncResp =
             std::make_shared<bmcweb::AsyncResp>(std::move(it->second.res));
+        asyncResp->res.markSentToClient();
         if (!it->second.valid)
         {
             asyncResp->res.result(boost::beast::http::status::bad_request);

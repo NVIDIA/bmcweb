@@ -22,13 +22,18 @@
 
 #include "async_resp.hpp"
 #include "error_messages.hpp"
+#include "http_request.hpp"
+#include "http_response.hpp"
+#include "http_utility.hpp"
 #include "utils/hex_utils.hpp"
 
+#include <boost/beast/http/field.hpp>
 #include <nlohmann/json.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <set>
 #include <string>
@@ -83,9 +88,188 @@ inline bool isOemPlatformMetricsReport(std::string_view metricId)
            metricId == "HGX_PlatformEnvironmentMetrics_0";
 }
 
+namespace direct_json
+{
+// As nlohmann::json::dump(2, ' ', true); false for non-ASCII input
+inline bool appendString(std::string& out, std::string_view v)
+{
+    out += '"';
+    for (const char ch : v)
+    {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c)
+        {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            default:
+                if (c >= 0x80)
+                {
+                    return false;
+                }
+                if (c < 0x20 || c == 0x7f)
+                {
+                    out +=
+                        std::format("\\u{:04x}", static_cast<unsigned int>(c));
+                }
+                else
+                {
+                    out += ch;
+                }
+                break;
+        }
+    }
+    out += '"';
+    return true;
+}
+} // namespace direct_json
+
+// Byte for byte what completeResponseFields() makes of the tree that
+// getShmemPlatformMetrics() builds; nullopt for non-ASCII strings
+template <typename Values>
+inline std::optional<std::string> serializeShmemReportDirect(
+    std::string_view metricId, const Values& values, uint64_t requestTimestamp,
+    bool oemReport, int64_t sensingIntervalMs, int64_t staleLimitMs)
+{
+    std::string out;
+    out.reserve(512 + values.size() * (oemReport ? 330 : 190));
+    auto str = [&out](std::string_view v) {
+        return direct_json::appendString(out, v);
+    };
+    std::string metricUri = "/redfish/v1/TelemetryService/MetricReports/";
+    metricUri += metricId;
+    std::string defUri =
+        "/redfish/v1/TelemetryService/MetricReportDefinitions/";
+    defUri += metricId;
+
+    out += "{\n  \"@odata.id\": ";
+    if (!str(metricUri))
+    {
+        return std::nullopt;
+    }
+    out += ",\n  \"@odata.type\": \"#MetricReport.v1_4_2.MetricReport\",\n"
+           "  \"Id\": ";
+    if (!str(metricId))
+    {
+        return std::nullopt;
+    }
+    out += ",\n  \"MetricReportDefinition\": {\n    \"@odata.id\": ";
+    if (!str(defUri))
+    {
+        return std::nullopt;
+    }
+    out += "\n  },\n  \"MetricValues\": ";
+    if (values.empty())
+    {
+        // The tree path only creates the key, which dumps as null
+        out += "null";
+    }
+    else
+    {
+        out += '[';
+        bool first = true;
+        for (const auto& e : values)
+        {
+            out += first ? "\n" : ",\n";
+            first = false;
+            const bool isNan = (e.sensorValue == "nan");
+            out += "    {\n      \"MetricProperty\": ";
+            if (!str(e.metricProperty))
+            {
+                return std::nullopt;
+            }
+            out += ",\n      \"MetricValue\": ";
+            if (isNan)
+            {
+                out += "null";
+            }
+            else if (!str(e.sensorValue))
+            {
+                return std::nullopt;
+            }
+            if (oemReport)
+            {
+                bool stale = true;
+                if (requestTimestamp != 0 && !isNan)
+                {
+                    int64_t freshness =
+                        static_cast<int64_t>(requestTimestamp - e.timestamp);
+                    if (freshness <= staleLimitMs)
+                    {
+                        stale = false;
+                    }
+                }
+                out += ",\n      \"Oem\": {\n        \"Nvidia\": {\n"
+                       "          \"@odata.type\": "
+                       "\"#NvidiaMetricReport.v1_0_0.NvidiaMetricReport\",\n"
+                       "          \"MetricValueStale\": ";
+                out += stale ? "true" : "false";
+                out += "\n        }\n      }";
+            }
+            out += ",\n      \"Timestamp\": ";
+            if (!str(e.timestampStr))
+            {
+                return std::nullopt;
+            }
+            out += "\n    }";
+        }
+        out += "\n  ]";
+    }
+    out += ",\n  \"Name\": ";
+    if (!str(metricId))
+    {
+        return std::nullopt;
+    }
+    if (oemReport)
+    {
+        out += ",\n  \"Oem\": {\n    \"Nvidia\": {\n"
+               "      \"@odata.type\": "
+               "\"#NvidiaMetricReport.v1_0_0.NvidiaMetricReport\",\n"
+               "      \"SensingIntervalMilliseconds\": ";
+        out += std::to_string(sensingIntervalMs);
+        out += "\n    }\n  }";
+    }
+    out += "\n}";
+    return out;
+}
+
+// The direct writer only serves a plain JSON GET sent straight to the
+// client: not $expand/aggregation sub-requests, query parameters, HTML or
+// CBOR
+inline bool directJsonAllowed(const crow::Request& req,
+                              const crow::Response& res)
+{
+    using http_helpers::ContentType;
+    constexpr std::array<ContentType, 3> allowed{
+        ContentType::CBOR, ContentType::JSON, ContentType::HTML};
+    const ContentType preferred = http_helpers::getPreferredContentType(
+        req.getHeaderValue(boost::beast::http::field::accept), allowed);
+    return res.isSentToClient() && req.url().params().empty() &&
+           preferred != ContentType::HTML && preferred != ContentType::CBOR;
+}
+
 inline void getShmemPlatformMetrics(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& metricId, const uint64_t& requestTimestamp = 0)
+    const std::string& metricId, const uint64_t& requestTimestamp = 0,
+    [[maybe_unused]] bool directJsonOk = false)
 {
     BMCWEB_LOG_DEBUG("getShmemPlatformMetrics :{} Requested at : {}", metricId,
                      requestTimestamp);
@@ -96,6 +280,20 @@ inline void getShmemPlatformMetrics(
         return;
 #else
         const auto& values = tal::TelemetryAggregator::getAllMrds(metricId);
+        if (directJsonOk && asyncResp->res.jsonValue.empty())
+        {
+            std::optional<std::string> body = serializeShmemReportDirect(
+                metricId, values, requestTimestamp,
+                isOemPlatformMetricsReport(metricId),
+                static_cast<int64_t>(BMCWEB_PLATFORM_METRICS_SENSING_INTERVAL),
+                static_cast<int64_t>(
+                    BMCWEB_STALESENSOR_UPPER_LIMIT_MILISECOND));
+            if (body)
+            {
+                asyncResp->res.writeSerializedJson(std::move(*body));
+                return;
+            }
+        }
         asyncResp->res.jsonValue["@odata.type"] =
             "#MetricReport.v1_4_2.MetricReport";
         std::string metricUri = "/redfish/v1/TelemetryService/MetricReports/";

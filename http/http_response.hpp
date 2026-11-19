@@ -104,7 +104,8 @@ struct Response
         response(std::move(res.response)), jsonValue(std::move(res.jsonValue)),
         requestExpectedEtag(std::move(res.requestExpectedEtag)),
         currentOverrideEtag(std::move(res.currentOverrideEtag)),
-        etagSalt(std::move(res.etagSalt)), completed(res.completed)
+        etagSalt(std::move(res.etagSalt)), completed(res.completed),
+        toClient(res.toClient)
     {
         // See note in operator= move handler for why this is needed.
         if (!res.completed)
@@ -132,6 +133,7 @@ struct Response
         requestExpectedEtag = std::move(r.requestExpectedEtag);
         currentOverrideEtag = std::move(r.currentOverrideEtag);
         etagSalt = std::move(r.etagSalt);
+        toClient = r.toClient;
 
         // Only need to move completion handler if not already completed
         // Note, there are cases where we might move out of a Response object
@@ -270,6 +272,19 @@ struct Response
         requestExpectedEtag = std::nullopt;
         currentOverrideEtag = std::nullopt;
         etagSalt.clear();
+        toClient = false;
+    }
+
+    void markSentToClient()
+    {
+        toClient = true;
+    }
+
+    // False for internal sub-requests ($expand, aggregation), whose
+    // jsonValue the caller merges
+    bool isSentToClient() const
+    {
+        return toClient;
     }
 
     // Mixes state that is not visible in jsonValue (e.g. write-only
@@ -334,6 +349,32 @@ struct Response
         completeRequestHandler = nullptr;
         completed = true;
         return ret;
+    }
+
+    // body must be exactly what completeResponseFields() would produce
+    void writeSerializedJson(std::string&& body)
+    {
+        if (result() == http::status::ok)
+        {
+            std::string hexVal;
+            if (currentOverrideEtag)
+            {
+                hexVal = *currentOverrideEtag;
+            }
+            else
+            {
+                hexVal =
+                    std::format("\"{:08X}\"", std::hash<std::string>{}(body));
+            }
+            addHeader(http::field::etag, hexVal);
+            if (requestExpectedEtag && hexVal == *requestExpectedEtag)
+            {
+                result(http::status::not_modified);
+                return;
+            }
+        }
+        setHeader(http::field::content_type, "application/json");
+        write(std::move(body));
     }
 
     void setResponseEtagAndHandleNotModified()
@@ -452,6 +493,7 @@ struct Response
     std::optional<std::string> currentOverrideEtag;
     std::string etagSalt;
     bool completed = false;
+    bool toClient = false;
     std::function<void(Response&)> completeRequestHandler;
 };
 

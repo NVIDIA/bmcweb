@@ -112,8 +112,9 @@ inline void requestRoutesMetricReport(App& app)
                             .count());
                     BMCWEB_LOG_DEBUG("Request submitted at {}",
                                      requestTimestamp);
-                    redfish::shmem::getShmemPlatformMetrics(asyncResp, id,
-                                                            requestTimestamp);
+                    redfish::shmem::getShmemPlatformMetrics(
+                        asyncResp, id, requestTimestamp,
+                        redfish::shmem::directJsonAllowed(req, asyncResp->res));
                     return;
                 }
                 // Nvidia code ends here
