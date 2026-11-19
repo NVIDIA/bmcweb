@@ -28,8 +28,6 @@
 #include "task.hpp"
 #include "utils/json_utils.hpp"
 
-#include <xyz/openbmc_project/State/Decorator/Health/server.hpp>
-
 #include <algorithm>
 #include <map>
 
@@ -369,31 +367,29 @@ inline void getDriveStatus(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         });
 }
 
-using DriveHealthType = sdbusplus::xyz::openbmc_project::State::Decorator::
-    server::Health::HealthType;
-
 inline void setDriveHealthStatus(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const DriveHealthType health)
+    const std::string& health)
 {
-    if (health == DriveHealthType::OK)
+    if (health == "xyz.openbmc_project.State.Decorator.Health.HealthType.OK")
     {
         asyncResp->res.jsonValue["Status"]["Health"] = resource::Health::OK;
     }
-    else if (health == DriveHealthType::Warning)
+    else if (health ==
+             "xyz.openbmc_project.State.Decorator.Health.HealthType.Warning")
     {
         asyncResp->res.jsonValue["Status"]["Health"] =
             resource::Health::Warning;
     }
-    else if (health == DriveHealthType::Critical)
+    else if (health ==
+             "xyz.openbmc_project.State.Decorator.Health.HealthType.Critical")
     {
         asyncResp->res.jsonValue["Status"]["Health"] =
             resource::Health::Critical;
     }
     else
     {
-        BMCWEB_LOG_WARNING("Unsupported drive health value: {}",
-                           sdbusplus::message::convert_to_string(health));
+        BMCWEB_LOG_WARNING("Unsupported drive health value: {}", health);
     }
 }
 
@@ -401,11 +397,11 @@ inline void getDriveHealth(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                            const std::string& connectionName,
                            const std::string& path)
 {
-    dbus::utility::getProperty<DriveHealthType>(
+    dbus::utility::getProperty<std::string>(
         connectionName, path, "xyz.openbmc_project.State.Decorator.Health",
         "Health",
         [asyncResp](const boost::system::error_code& ec,
-                    const DriveHealthType& health) {
+                    const std::string& health) {
             if (ec)
             {
                 BMCWEB_LOG_ERROR("fail to get drive health");
