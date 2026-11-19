@@ -240,25 +240,6 @@ inline void validatePrivilege(
         std::move(onValidationDone));
 }
 
-<<<<<<< HEAD
-||||||| constructed merge base
-inline void afterGetUserInfo(
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::shared_ptr<persistent_data::UserSession>& session,
-    std::move_only_function<void()>& callback,
-    const dbus::utility::DBusPropertiesMap& userInfoMap)
-{
-    if (!populateUserInfo(*session, userInfoMap))
-    {
-        BMCWEB_LOG_ERROR("Failed to populate user information");
-        asyncResp->res.result(
-            boost::beast::http::status::internal_server_error);
-        return;
-    }
-    callback();
-}
-
-=======
 inline void afterGetUserInfo(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::shared_ptr<persistent_data::UserSession>& session,
@@ -281,7 +262,6 @@ inline void afterGetUserInfo(
     callback();
 }
 
->>>>>>> Reject disabled and locked accounts on mTLS authentication
 inline void getUserInfo(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                         const std::string& username,
                         std::shared_ptr<persistent_data::UserSession>& session,
@@ -291,14 +271,7 @@ inline void getUserInfo(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         username, asyncResp,
         [asyncResp, session, callback = std::move(callback)](
             const dbus::utility::DBusPropertiesMap& userInfoMap) mutable {
-            if (!populateUserInfo(*session, userInfoMap))
-            {
-                BMCWEB_LOG_ERROR("Failed to populate user information");
-                asyncResp->res.result(
-                    boost::beast::http::status::internal_server_error);
-                return;
-            }
-            callback();
+            afterGetUserInfo(asyncResp, session, callback, userInfoMap);
         });
 }
 
