@@ -17,6 +17,7 @@
 #pragma once
 
 #include "app.hpp"
+#include "dbus_object_walk.hpp"
 #include "error_messages.hpp"
 #include "generated/enums/log_entry.hpp"
 #include "log_services.hpp"
@@ -174,14 +175,14 @@ inline void dbusManagerEventLogEntryCollection(
     // Make call to Logging Service to find all log entry objects
     sdbusplus::object_path path("/xyz/openbmc_project/logging");
     const std::string interface = "xyz.openbmc_project.Logging.Namespace";
-    dbus::utility::getAllNameSpaceObjects(
+    dbus::utility::getAllNameSpaceObjectsMessage(
         "xyz.openbmc_project.Logging", path, interface, "Manager",
         "xyz.openbmc_project.Logging.Namespace.ResolvedFilterType.Both",
         [asyncResp](const boost::system::error_code& ec,
-                    const dbus::utility::ManagedObjectType& resp) {
+                    sdbusplus::message_t& msg) {
             eventlog_utils::afterLogEntriesGetManagedObjects(
                 asyncResp, "Systems", BMCWEB_REDFISH_SYSTEM_URI_NAME, "System",
-                ec, resp);
+                ec, msg);
         });
 }
 

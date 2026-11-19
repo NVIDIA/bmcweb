@@ -6,6 +6,7 @@
 #include "bmcweb_config.h"
 
 #include "async_resp.hpp"
+#include "dbus_object_walk.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "event_log.hpp"
@@ -584,11 +585,46 @@ inline void fillEventLogLogEntryFromDbusLogEntry(
     // NVIDIA code ends here
 }
 
+inline bool appendLogEntryFromObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    nlohmann::json::array_t& entriesArray,
+    const dbus::utility::DBusInterfacesMap& interfaces,
+    const std::string& collectionStr, const std::string_view memberId,
+    const std::string& logEntryDescriptor)
+{
+    auto isEntry = std::ranges::find_if(interfaces, [](const auto& object) {
+        return object.first == "xyz.openbmc_project.Logging.Entry";
+    });
+    if (isEntry == interfaces.end())
+    {
+        return true;
+    }
+    dbus::utility::DBusPropertiesMap propsFlattened;
+    for (const auto& interfaceMap : interfaces)
+    {
+        for (const auto& propertyMap : interfaceMap.second)
+        {
+            propsFlattened.emplace_back(propertyMap.first, propertyMap.second);
+        }
+    }
+    std::optional<DbusEventLogEntry> optEntry =
+        fillDbusEventLogEntryFromPropertyMap(propsFlattened);
+    if (!optEntry.has_value())
+    {
+        messages::internalError(asyncResp->res);
+        return false;
+    }
+    fillEventLogLogEntryFromDbusLogEntry(
+        asyncResp, *optEntry, entriesArray.emplace_back(), collectionStr,
+        memberId, logEntryDescriptor);
+    return true;
+}
+
 inline void afterLogEntriesGetManagedObjects(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& collectionStr, const std::string_view memberId,
     const std::string& logEntryDescriptor, const boost::system::error_code& ec,
-    const dbus::utility::ManagedObjectType& resp)
+    sdbusplus::message_t& msg)
 {
     if (ec)
     {
@@ -607,37 +643,23 @@ inline void afterLogEntriesGetManagedObjects(
         return;
     }
     nlohmann::json::array_t entriesArray;
-    for (const auto& objectPath : resp)
+    bool entryOk = true;
+    bool parsed = dbus::utility::forEachManagedObject(
+        msg, [&](const sdbusplus::object_path& /*path*/,
+                 const dbus::utility::DBusInterfacesMap& interfaces) {
+            entryOk = appendLogEntryFromObject(asyncResp, entriesArray,
+                                               interfaces, collectionStr,
+                                               memberId, logEntryDescriptor);
+            return entryOk;
+        });
+    if (!entryOk)
     {
-        dbus::utility::DBusPropertiesMap propsFlattened;
-        auto isEntry =
-            std::ranges::find_if(objectPath.second, [](const auto& object) {
-                return object.first == "xyz.openbmc_project.Logging.Entry";
-            });
-        if (isEntry == objectPath.second.end())
-        {
-            continue;
-        }
-
-        for (const auto& interfaceMap : objectPath.second)
-        {
-            for (const auto& propertyMap : interfaceMap.second)
-            {
-                propsFlattened.emplace_back(propertyMap.first,
-                                            propertyMap.second);
-            }
-        }
-        std::optional<DbusEventLogEntry> optEntry =
-            fillDbusEventLogEntryFromPropertyMap(propsFlattened);
-
-        if (!optEntry.has_value())
-        {
-            messages::internalError(asyncResp->res);
-            return;
-        }
-        fillEventLogLogEntryFromDbusLogEntry(
-            asyncResp, *optEntry, entriesArray.emplace_back(), collectionStr,
-            memberId, logEntryDescriptor);
+        return;
+    }
+    if (!parsed)
+    {
+        messages::internalError(asyncResp->res);
+        return;
     }
 
     redfish::json_util::sortJsonArrayByKey(entriesArray, "Id");
@@ -677,13 +699,12 @@ inline void dBusEventLogEntryCollection(
     // DBus implementation of EventLog/Entries
     // Make call to Logging Service to find all log entry objects
     sdbusplus::object_path path("/xyz/openbmc_project/logging");
-    dbus::utility::getManagedObjects(
+    dbus::utility::getManagedObjectsMessage(
         "xyz.openbmc_project.Logging", path,
-        [asyncResp, collectionStr, memberId,
-         logEntryDescriptor](const boost::system::error_code& ec,
-                             const dbus::utility::ManagedObjectType& resp) {
+        [asyncResp, collectionStr, memberId, logEntryDescriptor](
+            const boost::system::error_code& ec, sdbusplus::message_t& msg) {
             afterLogEntriesGetManagedObjects(asyncResp, collectionStr, memberId,
-                                             logEntryDescriptor, ec, resp);
+                                             logEntryDescriptor, ec, msg);
         });
 }
 
