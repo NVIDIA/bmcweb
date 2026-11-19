@@ -395,6 +395,20 @@ inline bool getFilterParam(std::string_view value, Query& query)
     return query.filter.has_value();
 }
 
+// Enforces the MaxLevels the service root advertises
+inline bool expandLevelAllowed(const Query& query, std::string_view value,
+                               std::string_view key, crow::Response& res)
+{
+    if (query.expandLevel > BMCWEB_REDFISH_EXPAND_MAX_LEVELS)
+    {
+        messages::queryParameterOutOfRange(
+            res, value, key,
+            "1-" + std::to_string(BMCWEB_REDFISH_EXPAND_MAX_LEVELS));
+        return false;
+    }
+    return true;
+}
+
 inline std::optional<Query> parseParameters(boost::urls::params_view urlParams,
                                             crow::Response& res)
 {
@@ -415,6 +429,10 @@ inline std::optional<Query> parseParameters(boost::urls::params_view urlParams,
             if (!getExpandType(it.value, ret))
             {
                 messages::queryParameterValueFormatError(res, it.value, it.key);
+                return std::nullopt;
+            }
+            if (!expandLevelAllowed(ret, it.value, it.key, res))
+            {
                 return std::nullopt;
             }
         }

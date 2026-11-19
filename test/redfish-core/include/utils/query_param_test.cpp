@@ -428,6 +428,67 @@ TEST(RecursiveSelect, ReservedPropertiesAreSelected)
     EXPECT_EQ(root, expected);
 }
 
+TEST(QueryParams, ExpandLevelAboveMaxIsOutOfRange)
+{
+    Query query;
+    query.expandLevel = BMCWEB_REDFISH_EXPAND_MAX_LEVELS;
+    crow::Response res;
+    EXPECT_TRUE(expandLevelAllowed(query, "*", "$expand", res));
+    EXPECT_EQ(res.result(), boost::beast::http::status::ok);
+
+    // $levels is a uint8_t, so nothing is above a limit of 255
+    if constexpr (BMCWEB_REDFISH_EXPAND_MAX_LEVELS < 255)
+    {
+        query.expandLevel =
+            static_cast<uint8_t>(BMCWEB_REDFISH_EXPAND_MAX_LEVELS + 1);
+        EXPECT_FALSE(expandLevelAllowed(query, "*", "$expand", res));
+        EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
+        const nlohmann::json& info =
+            res.jsonValue["error"]["@Message.ExtendedInfo"];
+        ASSERT_EQ(info.size(), 1U);
+        const std::string* id =
+            info[0]["MessageId"].get_ptr<const std::string*>();
+        ASSERT_NE(id, nullptr);
+        EXPECT_TRUE(id->ends_with(".QueryParameterOutOfRange"));
+    }
+}
+
+TEST(QueryParams, ParseParametersExpandMaxLevels)
+{
+    if constexpr (!BMCWEB_INSECURE_ENABLE_REDFISH_QUERY)
+    {
+        return;
+    }
+    std::string ok = "/redfish/v1?$expand=.($levels=" +
+                     std::to_string(BMCWEB_REDFISH_EXPAND_MAX_LEVELS) + ")";
+    auto ret = boost::urls::parse_relative_ref(ok);
+    ASSERT_TRUE(ret);
+    crow::Response res;
+    std::optional<Query> query = parseParameters(ret->params(), res);
+    ASSERT_TRUE(query);
+    EXPECT_EQ(query->expandLevel, BMCWEB_REDFISH_EXPAND_MAX_LEVELS);
+    if constexpr (BMCWEB_REDFISH_EXPAND_MAX_LEVELS == 255)
+    {
+        return;
+    }
+
+    std::string tooDeep =
+        "/redfish/v1?$expand=.($levels=" +
+        std::to_string(BMCWEB_REDFISH_EXPAND_MAX_LEVELS + 1) + ")";
+    ret = boost::urls::parse_relative_ref(tooDeep);
+    ASSERT_TRUE(ret);
+    crow::Response res2;
+    query = parseParameters(ret->params(), res2);
+    EXPECT_FALSE(query);
+    EXPECT_EQ(res2.result(), boost::beast::http::status::bad_request);
+    const nlohmann::json& info =
+        res2.jsonValue["error"]["@Message.ExtendedInfo"];
+    ASSERT_EQ(info.size(), 1U);
+    const std::string* id = info[0]["MessageId"].get_ptr<const std::string*>();
+    ASSERT_NE(id, nullptr);
+    EXPECT_TRUE(id->ends_with(".QueryParameterOutOfRange"));
+}
+
 TEST(QueryParams, ParseParametersOnly)
 {
     auto ret = boost::urls::parse_relative_ref("/redfish/v1?only");
