@@ -2,6 +2,7 @@
 
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
+#include "generated/enums/resource.hpp"
 #include "nvidia_error_messages.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/hex_utils.hpp"
@@ -16,6 +17,7 @@
 #include <sdbusplus/unpack_properties.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 namespace redfish
@@ -3157,6 +3160,207 @@ inline bool readEnvironmentMetricsPatch(const crow::Request& req,
         return false;
     }
     return true;
+}
+
+/**
+ * @brief Tri-state classification of the GPU DriverState.DriverState
+ *        D-Bus enum. Used both for PState gating in
+ *        applyGpuPStateDriverGating() and for the Redfish
+ *        Redfish SoftwareInventory.Status.State projection.
+ */
+enum class GpuDriverLoaded
+{
+    Loaded,    // driver reports Loaded
+    NotLoaded, // driver reports NotLoaded
+    Unknown    // driver reports Unknown, or the interface is missing /
+               // the enum is unrecognised
+};
+
+/**
+ * @brief Classify the DriverState.DriverState D-Bus enum string into the
+ *        tri-state GpuDriverLoaded. This is the single source of truth
+ *        shared by every surface that consumes the signal:
+ *        applyGpuPStateDriverGating() and the SoftwareInventory
+ *        Status.State projection.
+ */
+inline GpuDriverLoaded toGpuDriverLoaded(const std::string& state)
+{
+    if (state == "com.nvidia.Gpu.DriverState.DriverStateType.Loaded")
+    {
+        return GpuDriverLoaded::Loaded;
+    }
+    if (state == "com.nvidia.Gpu.DriverState.DriverStateType.NotLoaded")
+    {
+        return GpuDriverLoaded::NotLoaded;
+    }
+    return GpuDriverLoaded::Unknown;
+}
+
+/**
+ * @brief Project the tri-state GPU driver signal onto the Redfish
+ *        `SoftwareInventory.Status.State` enum, per the mapping agreed
+ *        with Linda on redfish !1705 (DGXOPENBMC-30415):
+ *          Loaded    -> Enabled
+ *          NotLoaded -> Disabled
+ *          Unknown   -> UnavailableOffline
+ *        These are three distinct DMTF-defined enum values on the
+ *        existing nullable Resource.Status.State surface; no schema
+ *        extension is required.
+ *
+ *        Returns the typed `resource::State` enum (not a raw string) so
+ *        the caller can assign directly to the Redfish JSON surface
+ *        without risk of typos; nlohmann::json's generated serializer
+ *        (see redfish-core/include/generated/enums/resource.hpp) emits
+ *        the correct DMTF identifier string.
+ */
+inline resource::State toSwInvStatusState(GpuDriverLoaded loaded)
+{
+    switch (loaded)
+    {
+        case GpuDriverLoaded::Loaded:
+            return resource::State::Enabled;
+        case GpuDriverLoaded::NotLoaded:
+            return resource::State::Disabled;
+        case GpuDriverLoaded::Unknown:
+        default:
+            // Unknown and default share one body: bmcweb enables
+            // -Werror -Wswitch-default so an explicit default is required
+            // even though all enumerators are handled; sharing the body
+            // with Unknown avoids clang-tidy bugprone-branch-clone.
+            return resource::State::UnavailableOffline;
+    }
+}
+
+/**
+ * @brief Map the PState.PState D-Bus enum string to the Redfish
+ *        Oem.Nvidia.PState value ("P0".."P15").
+ *
+ * @return "P<N>" for P0..P15, std::nullopt for Unknown, NotApplicable or any
+ *         unrecognized value (rendered as JSON null)
+ */
+inline std::optional<std::string> toPStateString(const std::string& state)
+{
+    constexpr std::string_view prefix = "com.nvidia.Gpu.PState.PStateType.";
+    if (!state.starts_with(prefix))
+    {
+        return std::nullopt;
+    }
+    const std::string_view suffix =
+        std::string_view(state).substr(prefix.size());
+    static constexpr std::array<std::string_view, 16> pstates = {
+        "P0", "P1", "P2",  "P3",  "P4",  "P5",  "P6",  "P7",
+        "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15"};
+    for (const std::string_view& pstate : pstates)
+    {
+        if (suffix == pstate)
+        {
+            return std::string(pstate);
+        }
+    }
+    return std::nullopt;
+}
+
+/**
+ * @brief Per-reader result for the two D-Bus properties feeding the GPU
+ *        OEM ProcessorMetrics PState emission.
+ *
+ *  getGpuPStateDriverData() issues two independent async_method_call reads:
+ *  one for com.nvidia.Gpu.PState and one for com.nvidia.Gpu.DriverState.
+ *  Even though the DriverState value is no longer surfaced on
+ *  ProcessorMetrics (it moved to SoftwareInventory.Status.State per
+ *  Linda's redfish !1705 review ask), it is still needed here as a
+ *  gating input: PState MUST be null whenever the driver is not
+ *  confirmed Loaded (SRD §4.3). Each reader records its outcome here;
+ *  once both are Complete, applyGpuPStateDriverGating() renders the
+ *  final JSON for PState only.
+ */
+struct GpuPStateDriverState
+{
+    enum class Status
+    {
+        Pending,          // reader has not completed yet
+        InterfaceMissing, // mapper did not report this decorator interface
+        Value             // GetAll returned successfully; the raw string is
+                          // empty if no decodable property was present
+    };
+
+    Status pstateStatus = Status::Pending;
+    std::string pstateRaw; // raw PState.PState enum string (if Status::Value)
+
+    Status driverStatus = Status::Pending;
+    std::string driverRaw; // raw DriverState.DriverState enum (if Value)
+
+    [[nodiscard]] bool complete() const
+    {
+        return pstateStatus != Status::Pending &&
+               driverStatus != Status::Pending;
+    }
+};
+
+/**
+ * @brief Apply the SRD §4.3 gating rule to the collected GPU PState +
+ *        DriverState reads and write the final `PState` JSON value.
+ *
+ *  The schema (`NvidiaProcessorMetrics.v1_8_0`) requires that `PState`
+ *  be `null` whenever the GPU driver is not confirmed Loaded or the
+ *  P-state cannot be determined, and that `PState` be absent when the
+ *  GPU does not support P-state telemetry (no com.nvidia.Gpu.PState
+ *  interface). Because
+ *  the two D-Bus reads land via separate async_method_call paths,
+ *  callbacks can race in either order; this helper is the single
+ *  serialisation point called from the shared-state finalizer only
+ *  after both reads land, so any ordering produces the same JSON.
+ *
+ *  DriverState itself is NOT emitted here anymore — per Linda's redfish
+ *  !1705 review ask, the driver signal is now projected onto the
+ *  existing `SoftwareInventory.Status.State` surface in
+ *  update_service.hpp. We still READ DriverState here because it gates
+ *  PState; we just do not write it to the ProcessorMetrics response.
+ *
+ *  Pure function (no D-Bus I/O), making it fully unit-testable.
+ *
+ *  @param nvidia  The `Oem.Nvidia` JSON node to populate. Caller must have
+ *                 already set `@odata.type`.
+ *  @param state   Collected per-reader results.
+ */
+inline void applyGpuPStateDriverGating(nlohmann::json& nvidia,
+                                       const GpuPStateDriverState& state)
+{
+    // No PState interface means the GPU does not support P-state
+    // telemetry; the schema requires the property to be absent.
+    if (state.pstateStatus == GpuPStateDriverState::Status::InterfaceMissing)
+    {
+        if (nvidia.is_object())
+        {
+            nvidia.erase("PState");
+        }
+        return;
+    }
+
+    // Default to null and only replace with a non-null value when gating
+    // permits.
+    nvidia["PState"] = nullptr;
+
+    // PState is only emitted when the driver is confirmed Loaded. In every
+    // other case (driver NotLoaded, Unknown, or interface missing) PState
+    // must stay null regardless of what the PState interface reported.
+    if (state.driverStatus != GpuPStateDriverState::Status::Value)
+    {
+        return;
+    }
+    if (toGpuDriverLoaded(state.driverRaw) != GpuDriverLoaded::Loaded)
+    {
+        return;
+    }
+    if (state.pstateStatus != GpuPStateDriverState::Status::Value)
+    {
+        return;
+    }
+    std::optional<std::string> pstate = toPStateString(state.pstateRaw);
+    if (pstate.has_value())
+    {
+        nvidia["PState"] = *pstate;
+    }
 }
 
 } // namespace nvidia_processor_utils
