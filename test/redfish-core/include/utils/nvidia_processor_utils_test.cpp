@@ -1,5 +1,6 @@
 #include "async_resp.hpp"
 #include "dbus_utility.hpp"
+#include "generated/enums/resource.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "nvidia_error_messages.hpp"
@@ -522,6 +523,242 @@ TEST(PowerLimitLookup, cpuWithoutPowerControlsChangesNothing)
 
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::ok);
     EXPECT_TRUE(resp->res.jsonValue.empty());
+}
+
+// --- Oem.Nvidia GPU PState gating ---
+//
+// Covers the SRD §4.3 rule that `Oem.Nvidia.PState` MUST be `null` whenever
+// the GPU driver is not confirmed Loaded, independent of the order in which
+// the two D-Bus reads land in getGpuPStateDriverData(), and MUST be absent
+// when the GPU has no com.nvidia.Gpu.PState interface. The driver signal
+// itself is NOT emitted on ProcessorMetrics any more — it is served via
+// `SoftwareInventory.Status.State` per Linda's redfish !1705 review ask —
+// so these tests only assert on `PState` and verify that `DriverLoaded`
+// is NOT present in the Oem.Nvidia node.
+//
+// Additional coverage below exercises the tri-state classifier
+// `toGpuDriverLoaded()` and the `toSwInvStatusState()` projection used by
+// update_service.hpp for the SoftwareInventory.Status.State mapping.
+
+constexpr const char* kDriverLoaded =
+    "com.nvidia.Gpu.DriverState.DriverStateType.Loaded";
+constexpr const char* kDriverNotLoaded =
+    "com.nvidia.Gpu.DriverState.DriverStateType.NotLoaded";
+constexpr const char* kDriverUnknown =
+    "com.nvidia.Gpu.DriverState.DriverStateType.Unknown";
+constexpr const char* kPStateP5 = "com.nvidia.Gpu.PState.PStateType.P5";
+constexpr const char* kPStateNotApplicable =
+    "com.nvidia.Gpu.PState.PStateType.NotApplicable";
+
+TEST(ApplyGpuPStateDriverGating, DriverLoadedAndKnownPState)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateP5;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_EQ(nvidia["PState"], "P5");
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverNotLoadedForcesPStateNull)
+{
+    // The crucial contract: even if the PState reader reports a valid
+    // "P5" (stale from before the driver crashed), the gating helper must
+    // suppress it because the driver is not Loaded.
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverNotLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateP5;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverUnknownKeepsPStateNull)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverUnknown;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateP5;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverInterfaceMissingKeepsPStateNull)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::InterfaceMissing;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateP5;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateNotApplicable)
+{
+    // Driver reads Loaded but nsmd still publishes NotApplicable (its
+    // driver-not-loaded value) because the two reads raced. NotApplicable
+    // is not a Redfish PStateType member, so PState must be null.
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateNotApplicable;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateUndeterminedIsNull)
+{
+    // PState interface is hosted but GetAll carried no decodable value:
+    // the P-state could not be determined, so PState is null, not absent.
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    ASSERT_TRUE(nvidia.contains("PState"));
+    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateInterfaceMissingOmits)
+{
+    // No PState interface: the GPU does not support P-state telemetry, so
+    // the property must be absent rather than null.
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_FALSE(nvidia.contains("PState"));
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, DriverNotLoadedWithPStateInterfaceMissingOmits)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverNotLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
+
+    nlohmann::json nvidia = nlohmann::json::object();
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_FALSE(nvidia.contains("PState"));
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+}
+
+TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingRemovesStaleValue)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
+
+    nlohmann::json nvidia = {{"@odata.type", "#NvidiaProcessorMetrics"},
+                             {"PState", "P5"}};
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_FALSE(nvidia.contains("PState"));
+    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+    EXPECT_EQ(nvidia["@odata.type"], "#NvidiaProcessorMetrics");
+}
+
+TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingOnNullNodeIsNoOp)
+{
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::InterfaceMissing;
+    s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
+
+    nlohmann::json nvidia;
+    applyGpuPStateDriverGating(nvidia, s);
+
+    EXPECT_TRUE(nvidia.is_null());
+}
+
+// --- Driver tri-state classifier + SoftwareInventory.Status.State mapping ---
+//
+// These are the helpers that update_service.hpp consumes to project the
+// GPU driver signal onto the existing SoftwareInventory.Status.State
+// surface (Enabled / Disabled / UnavailableOffline). No OEM schema
+// extension is involved.
+
+TEST(ToGpuDriverLoaded, ClassifiesLoaded)
+{
+    EXPECT_EQ(toGpuDriverLoaded(kDriverLoaded), GpuDriverLoaded::Loaded);
+}
+
+TEST(ToGpuDriverLoaded, ClassifiesNotLoaded)
+{
+    EXPECT_EQ(toGpuDriverLoaded(kDriverNotLoaded), GpuDriverLoaded::NotLoaded);
+}
+
+TEST(ToGpuDriverLoaded, ClassifiesUnknownAsUnknown)
+{
+    EXPECT_EQ(toGpuDriverLoaded(kDriverUnknown), GpuDriverLoaded::Unknown);
+}
+
+TEST(ToGpuDriverLoaded, ClassifiesUnrecognisedAsUnknown)
+{
+    EXPECT_EQ(toGpuDriverLoaded("something.else"), GpuDriverLoaded::Unknown);
+    EXPECT_EQ(toGpuDriverLoaded(""), GpuDriverLoaded::Unknown);
+}
+
+// Compare the projection result as rendered on the JSON surface it
+// actually flows onto. nlohmann::json has a SERIALIZE_ENUM macro for
+// resource::State (see generated/enums/resource.hpp), so assigning the
+// returned enum into a json value yields the DMTF identifier string;
+// GTest can compare that string without needing an operator<< overload
+// on the scoped enum. This mirrors how sensor_utils_test.cpp verifies
+// Status.State projections against the resource::State enum.
+TEST(ToSwInvStatusState, MapsLoadedToEnabled)
+{
+    nlohmann::json j = toSwInvStatusState(GpuDriverLoaded::Loaded);
+    EXPECT_EQ(j, resource::State::Enabled);
+    EXPECT_EQ(j, "Enabled");
+}
+
+TEST(ToSwInvStatusState, MapsNotLoadedToDisabled)
+{
+    nlohmann::json j = toSwInvStatusState(GpuDriverLoaded::NotLoaded);
+    EXPECT_EQ(j, resource::State::Disabled);
+    EXPECT_EQ(j, "Disabled");
+}
+
+TEST(ToSwInvStatusState, MapsUnknownToUnavailableOffline)
+{
+    nlohmann::json j = toSwInvStatusState(GpuDriverLoaded::Unknown);
+    EXPECT_EQ(j, resource::State::UnavailableOffline);
+    EXPECT_EQ(j, "UnavailableOffline");
 }
 
 } // namespace
