@@ -367,6 +367,9 @@ inline void getDriveStatus(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         });
 }
 
+namespace nvidia
+{
+
 inline void setDriveHealthStatus(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& health)
@@ -410,6 +413,8 @@ inline void getDriveHealth(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
             setDriveHealthStatus(asyncResp, health);
         });
 }
+
+} // namespace nvidia
 
 inline void getDriveSmartWarning(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
@@ -941,7 +946,7 @@ inline void extendAllDriveInfo(
     }
     else if (interface == "xyz.openbmc_project.State.Decorator.Health")
     {
-        getDriveHealth(asyncResp, connectionName, path);
+        nvidia::getDriveHealth(asyncResp, connectionName, path);
     }
     else if (interface ==
              "xyz.openbmc_project.Inventory.Decorator.LocationContext")
