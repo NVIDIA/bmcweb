@@ -19,7 +19,7 @@ namespace dbus::utility
 // Calls f(path, interfaces) for each object of an a{oa{sa{sv}}} reply,
 // decoding one object at a time. f returns false to stop. Returns false if
 // the reply can't be parsed.
-template <typename Func>
+template <typename Interfaces = DBusInterfacesMap, typename Func>
 bool forEachManagedObject(sdbusplus::message_t& msg, Func&& f)
 {
     sd_bus_message* m = msg.get();
@@ -36,7 +36,7 @@ bool forEachManagedObject(sdbusplus::message_t& msg, Func&& f)
                                                    "oa{sa{sv}}")) > 0)
         {
             sdbusplus::object_path path;
-            DBusInterfacesMap interfaces;
+            Interfaces interfaces;
             msg.read(path, interfaces);
             sd_bus_message_exit_container(m);
             if (!f(path, interfaces))

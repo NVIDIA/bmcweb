@@ -1,6 +1,7 @@
 #pragma once
 #include "app.hpp"
 #include "async_resp.hpp"
+#include "dbus_object_walk.hpp"
 #include "dbus_singleton.hpp"
 #include "error_messages.hpp"
 #include "http_request.hpp"
@@ -239,10 +240,12 @@ inline void processSensorsValue(
     }
 }
 
+using SharedManagedObjects = std::shared_ptr<const ManagedObjectsVectorType>;
+
 inline void getAllChassisSensors(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& objectPath, const std::string& chassisId,
-    const ManagedObjectsVectorType& managedObjectsResp,
+    const SharedManagedObjects& managedObjectsResp,
     const uint64_t& sensingInterval, const uint64_t& requestTimestamp,
     const std::string& metricsType, const boost::system::error_code& ec,
     const std::variant<std::vector<std::string>>& variantEndpoints)
@@ -263,13 +266,13 @@ inline void getAllChassisSensors(
         return;
     }
     // Process sensor readings
-    processSensorsValue(asyncResp, *sensorPaths, chassisId, managedObjectsResp,
+    processSensorsValue(asyncResp, *sensorPaths, chassisId, *managedObjectsResp,
                         metricsType, sensingInterval, requestTimestamp);
 }
 
 inline void getChassisHandler(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const ManagedObjectsVectorType& managedObjectsResp,
+    const SharedManagedObjects& managedObjectsResp,
     const std::string& chassisPath, const std::string& metricsType,
     const uint64_t& sensingInterval, const uint64_t& requestTimestamp,
     const std::vector<std::string>& allChassisPaths,
@@ -314,7 +317,7 @@ inline void getChassisHandler(
 
 inline void processChassisSensors(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const ManagedObjectsVectorType& managedObjectsResp,
+    const SharedManagedObjects& managedObjectsResp,
     const std::string& chassisPath, const std::string& metricsType,
     const uint64_t& sensingInterval = 0, const uint64_t& requestTimestamp = 0)
 {
@@ -351,6 +354,34 @@ inline void processChassisSensors(
         "xyz.openbmc_project.Association", "endpoints");
 }
 
+// Keeps only the objects processSensorsValue() uses
+inline SharedManagedObjects collectSensorObjects(sdbusplus::message_t& msg,
+                                                 const std::string& metricsType)
+{
+    constexpr std::string_view temperaturePrefix =
+        "/xyz/openbmc_project/sensors/temperature/";
+    auto objects = std::make_shared<ManagedObjectsVectorType>();
+    using Interfaces = ManagedObjectsVectorType::value_type::second_type;
+    bool parsed = dbus::utility::forEachManagedObject<Interfaces>(
+        msg, [&](const sdbusplus::object_path& path, Interfaces& interfaces) {
+            if (metricsType == "thermal" &&
+                !path.str.starts_with(temperaturePrefix))
+            {
+                return true;
+            }
+            objects->emplace_back(path, std::move(interfaces));
+            return true;
+        });
+    if (!parsed)
+    {
+        return nullptr;
+    }
+    std::ranges::sort(*objects, [](const auto& a, const auto& b) {
+        return a.first.str < b.first.str;
+    });
+    return objects;
+}
+
 inline void getServiceRootManagedObjects(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& connection, const std::string& chassisPath,
@@ -360,7 +391,7 @@ inline void getServiceRootManagedObjects(
     dbus::utility::async_method_call(
         [asyncResp, connection, chassisPath, sensingInterval, requestTimestamp,
          metricsType](const boost::system::error_code& ec,
-                      ManagedObjectsVectorType& resp) {
+                      sdbusplus::message_t& msg) {
             if (ec)
             {
                 BMCWEB_LOG_ERROR(
@@ -368,10 +399,16 @@ inline void getServiceRootManagedObjects(
                     connection, ec);
                 return;
             }
-            std::ranges::sort(resp, [](const auto& a, const auto& b) {
-                return a.first.str < b.first.str;
-            });
-            processChassisSensors(asyncResp, resp, chassisPath, metricsType,
+            SharedManagedObjects objects =
+                collectSensorObjects(msg, metricsType);
+            if (!objects)
+            {
+                BMCWEB_LOG_ERROR(
+                    "getServiceRootManagedObjects for connection:{}: bad reply",
+                    connection);
+                return;
+            }
+            processChassisSensors(asyncResp, objects, chassisPath, metricsType,
                                   sensingInterval, requestTimestamp);
         },
         connection, "/", "org.freedesktop.DBus.ObjectManager",
@@ -387,8 +424,13 @@ inline void getServiceManagedObjects(
     dbus::utility::async_method_call(
         [asyncResp, connection, chassisPath, sensingInterval, requestTimestamp,
          metricsType](const boost::system::error_code& ec,
-                      ManagedObjectsVectorType& resp) {
-            if (ec)
+                      sdbusplus::message_t& msg) {
+            SharedManagedObjects objects;
+            if (!ec)
+            {
+                objects = collectSensorObjects(msg, metricsType);
+            }
+            if (!objects)
             {
                 BMCWEB_LOG_DEBUG(
                     "GetManagedObjects is not at sensor path for connection:{}",
@@ -399,10 +441,7 @@ inline void getServiceManagedObjects(
                                              requestTimestamp);
                 return;
             }
-            std::ranges::sort(resp, [](const auto& a, const auto& b) {
-                return a.first.str < b.first.str;
-            });
-            processChassisSensors(asyncResp, resp, chassisPath, metricsType,
+            processChassisSensors(asyncResp, objects, chassisPath, metricsType,
                                   sensingInterval, requestTimestamp);
         },
         connection, "/xyz/openbmc_project/sensors",
