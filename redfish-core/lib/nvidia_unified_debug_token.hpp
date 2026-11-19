@@ -573,19 +573,13 @@ static void eraseTokenActionInfoComponentCallback(
                                    componentId);
         return;
     }
-    bool componentFound = false;
-    for (const auto& [path, serviceMap] : resp)
-    {
-        std::string pathComponentId =
-            std::filesystem::path(path).filename().string();
-        if (device_prefix::matches(pathComponentId, componentId) &&
-            !serviceMap.empty())
-        {
-            componentFound = true;
-            break;
-        }
-    }
-    if (!componentFound)
+    auto component = std::ranges::find_if(resp, [&componentId](const auto& e) {
+        return device_prefix::matches(
+                   std::filesystem::path(e.first).filename().string(),
+                   componentId) &&
+               !e.second.empty();
+    });
+    if (component == resp.end())
     {
         messages::resourceNotFound(asyncResp->res, "TrustedComponent",
                                    componentId);
@@ -609,6 +603,37 @@ static void eraseTokenActionInfoComponentCallback(
     parameters.emplace_back(std::move(parameter));
 
     asyncResp->res.jsonValue["Parameters"] = std::move(parameters);
+
+    // The token types differ per device; nsmd publishes the device's list.
+    // Without the list the per-type erase is not advertised.
+    dbus::utility::getProperty<std::vector<std::string>>(
+        component->second.front().first, component->first,
+        std::string(debug_token::debugTokenActionIntf), "SupportedTokenTypes",
+        [asyncResp](const boost::system::error_code& ec2,
+                    const std::vector<std::string>& dbusTypes) {
+            if (ec2)
+            {
+                BMCWEB_LOG_DEBUG("SupportedTokenTypes not read: {}",
+                                 ec2.message());
+                return;
+            }
+            nlohmann::json::array_t allowableTypes;
+            for (const auto& dbusType : dbusTypes)
+            {
+                if (auto type = unified::mapDbusEnumToTokenType(dbusType))
+                {
+                    allowableTypes.emplace_back(*type);
+                }
+            }
+            nlohmann::json& params = asyncResp->res.jsonValue["Parameters"];
+            params[0]["AllowableValues"].emplace_back("TokenType");
+            nlohmann::json::object_t tokenTypeParam;
+            tokenTypeParam["Name"] = "TokenType";
+            tokenTypeParam["Required"] = false;
+            tokenTypeParam["DataType"] = "String";
+            tokenTypeParam["AllowableValues"] = std::move(allowableTypes);
+            params.emplace_back(std::move(tokenTypeParam));
+        });
 }
 
 /**
