@@ -21,7 +21,9 @@
 
 #pragma once
 #include "async_resp.hpp"
+#include "dbus_object_walk.hpp"
 #include "dbus_singleton.hpp"
+#include "io_context_singleton.hpp"
 #include "logging.hpp"
 #include "utils/dbus_log_utils.hpp"
 #include "utils/nvidia_device_prefix.hpp"

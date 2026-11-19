@@ -162,6 +162,8 @@ inline void completeResponseFields(
             res.write(res.jsonValue.dump(
                 2, ' ', true, nlohmann::json::error_handler_t::replace));
         }
+        // Free the tree now rather than after the socket write
+        res.jsonValue = nullptr;
     }
 
     handleEncoding(acceptEncoding, res);
