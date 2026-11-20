@@ -15,6 +15,8 @@
 #include <array>
 #include <cerrno>
 #include <functional>
+#include <memory>
+#include <string>
 #include <variant>
 #include <vector>
 namespace redfish
@@ -214,6 +216,79 @@ inline void getRelatedMemoryData(
         });
 }
 
+// Outstanding "powering" lookups for the power supplies of one sensor.
+struct PowerSupplyLookup
+{
+    size_t pending = 0;
+    bool found = false;
+};
+
+inline void afterGetPowerSupplyChassis(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& objPath, const std::string& psuPath,
+    const std::shared_ptr<PowerSupplyLookup>& lookup,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& chassisPaths)
+{
+    if (!ec && !chassisPaths.empty())
+    {
+        lookup->found = true;
+        asyncResp->res.jsonValue["RelatedItem"].push_back(
+            {{"@odata.id",
+              boost::urls::format(
+                  "/redfish/v1/Chassis/{}/PowerSubsystem/PowerSupplies/{}",
+                  sdbusplus::message::object_path(chassisPaths.front())
+                      .filename(),
+                  sdbusplus::message::object_path(psuPath).filename())
+                  .buffer()}});
+    }
+    if (--lookup->pending == 0 && !lookup->found)
+    {
+        getRelatedMemoryData(asyncResp, objPath);
+    }
+}
+
+inline void afterGetPowerSupplies(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& objPath, const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& psuPaths)
+{
+    if (ec || psuPaths.empty())
+    {
+        getRelatedMemoryData(asyncResp, objPath);
+        return;
+    }
+    auto lookup = std::make_shared<PowerSupplyLookup>();
+    lookup->pending = psuPaths.size();
+    for (const std::string& psuPath : psuPaths)
+    {
+        dbus::utility::getAssociationEndPoints(
+            psuPath + "/powering",
+            std::bind_front(afterGetPowerSupplyChassis, asyncResp, objPath,
+                            psuPath, lookup));
+    }
+}
+
+// On LP30 (nvidia-fpga-telemetry builds) a sensor on a power supply or
+// voltage regulator relates to that PowerSupply. The PowerSupply is served
+// under the chassis at its "powering" endpoint, the reverse of the
+// "powered_by" association that the chassis PowerSupplies collection is built
+// from. When no PowerSupply resolves, and on other builds, the memory,
+// transceiver and chassis checks run as before.
+inline void getRelatedPowerSupplyData(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& objPath)
+{
+    if constexpr (!BMCWEB_NVIDIA_FPGA_TELEMETRY)
+    {
+        getRelatedMemoryData(asyncResp, objPath);
+        return;
+    }
+    dbus::utility::getAssociationEndPoints(
+        objPath + "/power_supply",
+        std::bind_front(afterGetPowerSupplies, asyncResp, objPath));
+}
+
 inline void getRelatedItemData(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& objPath)
@@ -239,10 +314,11 @@ inline void getRelatedItemData(
                             asyncResp->res.jsonValue["RelatedItem"];
                         if (ec1)
                         {
-                            // Memory, transceiver and network adapter
-                            // related items when the processor check fails
-                            nvidia_sensor_utils::getRelatedMemoryData(asyncResp,
-                                                                      objPath);
+                            // Power supply, memory, transceiver and network
+                            // adapter related items when the processor check
+                            // fails
+                            nvidia_sensor_utils::getRelatedPowerSupplyData(
+                                asyncResp, objPath);
                             return;
                         }
                         for (const std::string& processorPath : resp1)

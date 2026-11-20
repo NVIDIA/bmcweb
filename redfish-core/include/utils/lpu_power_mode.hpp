@@ -6,11 +6,13 @@
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "http_request.hpp"
+#include "logging.hpp"
 #include "utils/json_utils.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -29,6 +31,11 @@ inline constexpr std::string_view path =
 inline constexpr std::string_view interface = "com.nvidia.LPUPowerMode";
 inline constexpr std::string_view uri =
     "/redfish/v1/Chassis/HGX_Chassis_0/Controls/TotalLPU_Power_0";
+// The power sensor this control limits, reported as the Sensor excerpt.
+inline constexpr std::string_view sensorPath =
+    "/xyz/openbmc_project/sensors/power/HGX_Chassis_0_TotalLPU_Power_0";
+inline constexpr std::string_view sensorUri =
+    "/redfish/v1/Chassis/HGX_Chassis_0/Sensors/HGX_Chassis_0_TotalLPU_Power_0";
 inline constexpr std::string_view maxQProfile = "MaxQ";
 inline constexpr std::string_view maxPProfile = "MaxP";
 inline constexpr std::array<std::string_view, 2> supportedPowerModes = {
@@ -211,7 +218,7 @@ inline void withService(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         std::bind_front(afterGetPowerControlAssociation, asyncResp, callback));
 }
 
-inline void completeGet(
+inline bool completeGet(
     crow::Response& response, const boost::system::error_code& ec,
     const std::string& mode, const PowerProfiles& profiles = {},
     const std::string& profileStatus = "Unavailable")
@@ -219,15 +226,58 @@ inline void completeGet(
     if (ec)
     {
         messages::serviceTemporarilyUnavailable(response, "5");
-        return;
+        return false;
     }
     if ((!mode.empty() && !isSupportedPowerMode(mode)) ||
         !validProfiles(profiles, profileStatus))
     {
         messages::internalError(response);
-        return;
+        return false;
     }
     populate(response.jsonValue, mode, profiles);
+    return true;
+}
+
+inline void afterGetSensorValue(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec, double value)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_DEBUG("TotalLPU power sensor value not readable: {}", ec);
+        return;
+    }
+    nlohmann::json& sensor = asyncResp->res.jsonValue["Sensor"];
+    sensor["DataSourceUri"] = sensorUri;
+    sensor["Reading"] =
+        std::isfinite(value) ? nlohmann::json(value) : nlohmann::json(nullptr);
+}
+
+inline void afterGetSensorObject(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    // The excerpt is optional: without the sensor the control still reports
+    // its power mode.
+    if (ec || object.empty())
+    {
+        BMCWEB_LOG_DEBUG("TotalLPU power sensor not found");
+        return;
+    }
+    dbus::utility::getProperty<double>(
+        object.front().first, std::string(sensorPath),
+        "xyz.openbmc_project.Sensor.Value", "Value",
+        std::bind_front(afterGetSensorValue, asyncResp));
+}
+
+inline void getSensorExcerpt(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    dbus::utility::getDbusObject(
+        std::string(sensorPath),
+        std::array<std::string_view, 1>{"xyz.openbmc_project.Sensor.Value"},
+        std::bind_front(afterGetSensorObject, asyncResp));
 }
 
 inline void completeSet(crow::Response& response,
@@ -258,7 +308,10 @@ inline void getPowerProfile(
                     const ProfileSnapshot& snapshot) {
             // object_server returns a tuple as ONE D-Bus struct.
             const auto& [mode, profiles, profileStatus] = snapshot;
-            completeGet(asyncResp->res, ec, mode, profiles, profileStatus);
+            if (completeGet(asyncResp->res, ec, mode, profiles, profileStatus))
+            {
+                getSensorExcerpt(asyncResp);
+            }
         },
         service, std::string(path), std::string(interface), "GetPowerProfile");
 }

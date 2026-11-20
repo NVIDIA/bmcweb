@@ -16,6 +16,7 @@
 #include <boost/url/format.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <memory>
@@ -44,6 +45,8 @@ constexpr const char* nvSwitchInvIntf =
     "xyz.openbmc_project.Inventory.Item.NvSwitch";
 
 constexpr const char* bmcInvInterf = "xyz.openbmc_project.Inventory.Item.BMC";
+constexpr const char* managementServiceInvIntf =
+    "xyz.openbmc_project.Inventory.Item.ManagementService";
 
 constexpr const char* chassisInvInterf =
     "xyz.openbmc_project.Inventory.Item.Chassis";
@@ -727,6 +730,27 @@ inline void afterGetAssemblyParentChassis(
     callback(!assemblyPath.empty(), assemblyPath);
 }
 
+// On LP30 (nvidia-fpga-telemetry builds) an Inventory.Item.BMC object is a
+// Manager only if this service serves it: the default manager, or an
+// Inventory.Item.ManagementService object (the members of the Managers
+// collection). The LP30 modules that EM types as "BMC" would otherwise get a
+// Managers link that returns 404, so they take the Chassis mapping instead.
+// Other builds link every BMC object to Managers.
+inline bool isLinkedAsManager(const std::filesystem::path& invObjPath,
+                              const dbus::utility::MapperGetObject& object)
+{
+    if constexpr (!BMCWEB_NVIDIA_FPGA_TELEMETRY)
+    {
+        return true;
+    }
+    return invObjPath.filename().string() == BMCWEB_REDFISH_MANAGER_URI_NAME ||
+           std::ranges::any_of(object, [](const auto& service) {
+               return std::ranges::find(service.second,
+                                        managementServiceInvIntf) !=
+                      service.second.end();
+           });
+}
+
 template <typename CallbackFunc>
 inline void getRedfishURL(const std::filesystem::path& invObjPath,
                           CallbackFunc&& callback)
@@ -783,7 +807,8 @@ inline void getRedfishURL(const std::filesystem::path& invObjPath,
                         callback(true, urlStr);
                         return;
                     }
-                    if (interface == bmcInvInterf)
+                    if (interface == bmcInvInterf &&
+                        isLinkedAsManager(invObjPath, resp))
                     {
                         urlStr = std::string("/redfish/v1/Managers/") +
                                  invObjPath.filename().string();
