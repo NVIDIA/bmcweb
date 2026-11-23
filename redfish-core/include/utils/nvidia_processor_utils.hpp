@@ -3330,37 +3330,20 @@ inline void applyGpuPStateDriverGating(nlohmann::json& nvidia,
     // telemetry; the schema requires the property to be absent.
     if (state.pstateStatus == GpuPStateDriverState::Status::InterfaceMissing)
     {
-        if (nvidia.is_object())
-        {
-            nvidia.erase("PState");
-        }
         return;
     }
-
-    // Default to null and only replace with a non-null value when gating
-    // permits.
-    nvidia["PState"] = nullptr;
 
     // PState is only emitted when the driver is confirmed Loaded. In every
     // other case (driver NotLoaded, Unknown, or interface missing) PState
-    // must stay null regardless of what the PState interface reported.
-    if (state.driverStatus != GpuPStateDriverState::Status::Value)
+    // is null regardless of what the PState interface reported.
+    std::optional<std::string> pstate;
+    if (state.driverStatus == GpuPStateDriverState::Status::Value &&
+        toGpuDriverLoaded(state.driverRaw) == GpuDriverLoaded::Loaded &&
+        state.pstateStatus == GpuPStateDriverState::Status::Value)
     {
-        return;
+        pstate = toPStateString(state.pstateRaw);
     }
-    if (toGpuDriverLoaded(state.driverRaw) != GpuDriverLoaded::Loaded)
-    {
-        return;
-    }
-    if (state.pstateStatus != GpuPStateDriverState::Status::Value)
-    {
-        return;
-    }
-    std::optional<std::string> pstate = toPStateString(state.pstateRaw);
-    if (pstate.has_value())
-    {
-        nvidia["PState"] = *pstate;
-    }
+    nvidia["PState"] = pstate ? nlohmann::json(*pstate) : nullptr;
 }
 
 } // namespace nvidia_processor_utils

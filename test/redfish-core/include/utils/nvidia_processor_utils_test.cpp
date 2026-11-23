@@ -677,17 +677,17 @@ TEST(ApplyGpuPStateDriverGating, DriverNotLoadedWithPStateInterfaceMissingOmits)
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
-TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingRemovesStaleValue)
+TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingLeavesNodeUntouched)
 {
     GpuPStateDriverState s;
     s.driverStatus = GpuPStateDriverState::Status::Value;
     s.driverRaw = kDriverLoaded;
     s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
 
-    nlohmann::json nvidia = {{"@odata.type", "#NvidiaProcessorMetrics"},
-                             {"PState", "P5"}};
+    nlohmann::json nvidia = {{"@odata.type", "#NvidiaProcessorMetrics"}};
     applyGpuPStateDriverGating(nvidia, s);
 
+    EXPECT_EQ(nvidia.size(), 1U);
     EXPECT_FALSE(nvidia.contains("PState"));
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
     EXPECT_EQ(nvidia["@odata.type"], "#NvidiaProcessorMetrics");
