@@ -743,6 +743,11 @@ class Connection :
         req = std::make_shared<crow::Request>(std::move(request), reqEc);
         if (reqEc)
         {
+            // Reject before routing or reading a body, without echoing the URI.
+            res.clear();
+            res.result(boost::beast::http::status::bad_request);
+            keepAlive = false;
+            completeRequest(res);
             return;
         }
         // Populate request context before authentication and privilege checks

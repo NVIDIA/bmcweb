@@ -120,6 +120,83 @@ struct ClockFake
     }
 };
 
+struct QueryLimitHandler : FakeHandler
+{
+    void handle(const std::shared_ptr<Request>& /*req*/,
+                const std::shared_ptr<bmcweb::AsyncResp>& /*asyncResp*/)
+    {
+        called = true;
+    }
+};
+
+static void checkQueryLengthResponse(const std::string& encodedValue,
+                                    bool allowed, bool expectContinue)
+{
+    boost::asio::io_context io;
+    ClockFake clock;
+    TestStream stream(io);
+    TestStream out(io);
+    stream.connect(out);
+    std::string request = "GET /redfish/v1?$filter=" + encodedValue +
+                          " HTTP/1.1\r\nHost: openbmc_project.xyz\r\n";
+    if (expectContinue)
+    {
+        // Deliberately leave the body unread: rejection must not wait for it.
+        request += "Expect: 100-continue\r\nContent-Length: 1\r\n";
+    }
+    request += "\r\n";
+    out.write_some(boost::asio::buffer(request));
+    QueryLimitHandler handler;
+    boost::asio::steady_timer timer(io);
+    std::function<std::string()> date(
+        std::bind_front(&ClockFake::getDateStr, &clock));
+    boost::asio::ssl::context context{boost::asio::ssl::context::tls};
+    auto conn = std::make_shared<Connection<TestStream, QueryLimitHandler>>(
+        &handler, HttpType::HTTP, std::move(timer), date,
+        boost::asio::ssl::stream<TestStream>(std::move(stream), context));
+    conn->disableAuth();
+    conn->start();
+    io.poll();
+
+    std::string response(out.str());
+    EXPECT_EQ(handler.called, allowed);
+    EXPECT_EQ(handler.handleHeadersCalled, allowed);
+    ASSERT_TRUE(response.starts_with(allowed ? "HTTP/1.1 200 OK\r\n"
+                                             : "HTTP/1.1 400 Bad Request\r\n"));
+    EXPECT_NE(response.find("Content-Length: 0\r\n"), std::string::npos);
+    EXPECT_TRUE(response.ends_with("\r\n\r\n"));
+    EXPECT_EQ(response.find(encodedValue), std::string::npos);
+    EXPECT_EQ(response.find("100 Continue"), std::string::npos);
+    if (!allowed)
+    {
+        EXPECT_NE(response.find("Connection: close\r\n"), std::string::npos);
+    }
+}
+
+TEST(http_connection, QueryValueAtDecodedLimitReachesHandler)
+{
+    checkQueryLengthResponse(std::string(256, 'a'), true, false);
+    std::string encoded;
+    for (size_t i = 0; i < 256; ++i)
+    {
+        encoded += "%61";
+    }
+    checkQueryLengthResponse(encoded, true, false);
+}
+
+TEST(http_connection, OversizedQueryValueReturnsEmpty400BeforeHandler)
+{
+    checkQueryLengthResponse(std::string(257, 'a'), false, false);
+    checkQueryLengthResponse(std::string(1000, 'a'), false, false);
+    checkQueryLengthResponse(std::string(257, 'a'), false, true);
+    std::string encoded;
+    for (size_t i = 0; i < 257; ++i)
+    {
+        encoded += "%61";
+    }
+    checkQueryLengthResponse(encoded, false, false);
+}
+
 TEST(http_connection, RequestPropogates)
 {
     boost::asio::io_context io;
