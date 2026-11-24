@@ -5,6 +5,19 @@
     "Id": "NvidiaUpdate.1.4.0",
     "Language": "en",
     "Messages": {
+        "ComponentUpdateRejected": {
+            "Description": "The device rejected the component in its PLDM UpdateComponent compatibility response.",
+            "Message": "Device '%1' rejected component '%2' for PLDM command 'UpdateComponent' (component compatibility response code: %3).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 3,
+            "ParamTypes": [
+                "string",
+                "string",
+                "string"
+            ],
+            "Resolution": "Verify that the firmware package contains a compatible and complete image set for the target, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
         "ComponentImageNotSupported": {
             "Description": "PassComponentTable Component Image Not Supported.",
             "Message": "Device '%1' reported that component '%2' in firmware package '%3' is unsupported (PLDM PassComponentTable: COMPONENT_NOT_SUPPORTED (0x06)). The update continues using the existing component-update policy.",
