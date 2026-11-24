@@ -26,6 +26,10 @@ namespace redfish
 
 inline void requestRoutesServiceConditions(App& app)
 {
+    if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
+    {
+        redfish::conditions_utils::conditions_cache::start();
+    }
     BMCWEB_ROUTE(app, "/redfish/v1/ServiceConditions/")
         .privileges(redfish::privileges::privilegeSetLogin)
         .methods(boost::beast::http::verb::get)(
