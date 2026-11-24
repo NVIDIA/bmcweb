@@ -5,6 +5,64 @@
     "Id": "NvidiaUpdate.1.4.0",
     "Language": "en",
     "Messages": {
+        "FirmwareDeviceUpdateIncomplete": {
+            "Description": "Firmware activation failed because a dependent component image update was unsuccessful.",
+            "Message": "Device '%1' cannot activate firmware because its update is incomplete (PLDM ActivateFirmware: PLDM_FWUP_INCOMPLETE_UPDATE (0x85)).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 1,
+            "ParamTypes": [
+                "string"
+            ],
+            "Resolution": "Retry the complete firmware update so all required component images for the device are applied before activation. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "SelfContainedActivationNotPermitted": {
+            "Description": "Live activation rejected because self-contained activation is not permitted.",
+            "Message": "Device '%1' cannot perform the requested self-contained activation because its activation prerequisites are not met (PLDM ActivateFirmware: PLDM_FWUP_SELF_CONTAINED_ACTIVATION_NOT_PERMITTED (0x8C)).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 1,
+            "ParamTypes": [
+                "string"
+            ],
+            "Resolution": "Use the device's supported firmware activation method. If live firmware activation is expected to be supported, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "SelfContainedActivationStatusCheckFailed": {
+            "Description": "Live activation status poll returned a non-success completion code.",
+            "Message": "Self-contained activation status check failed for device '%1': GetStatus returned %2.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "SelfContainedActivationFailed": {
+            "Description": "Live activation status poll returned an unexpected CurrentState/AuxState combination.",
+            "Message": "Self-contained activation failed for device '%1': GetStatus returned unexpected states (%2).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "SelfContainedActivationTimedOut": {
+            "Description": "Live activation exceeded the estimated completion window.",
+            "Message": "Self-contained activation for device '%1' did not complete before the BMC polling window derived from the device-reported estimated activation time of %2 seconds expired.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
         "ComponentUpdateRejected": {
             "Description": "The device rejected the component in its PLDM UpdateComponent compatibility response.",
             "Message": "Device '%1' rejected component '%2' for PLDM command 'UpdateComponent' (component compatibility response code: %3).",
