@@ -5,6 +5,41 @@
     "Id": "NvidiaUpdate.1.4.0",
     "Language": "en",
     "Messages": {
+        "FirmwareDeviceUnableToEnterUpdateMode": {
+            "Description": "The device cannot enter firmware update mode, possibly because background copy is in progress or a firmware update rate limit has been reached.",
+            "Message": "Device '%1' cannot enter firmware update mode (PLDM_FWUP_UNABLE_TO_INITIATE_UPDATE (0x8A)).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 1,
+            "ParamTypes": [
+                "string"
+            ],
+            "Resolution": "Wait for background copy operation to complete and rate limit threshold to be cleared.",
+            "Severity": "Critical"
+        },
+        "FirmwareDeviceAlreadyInUpdateMode": {
+            "Description": "Device is already in update mode.",
+            "Message": "Device '%1' is already in firmware update mode and cannot process PLDM command '%2' (PLDM_FWUP_ALREADY_IN_UPDATE_MODE (0x81)).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Wait for the existing firmware update to complete, then retry. If the device remains in update mode, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "FirmwareUpdateRetryRequested": {
+            "Description": "Device needs more time to prepare for firmware update.",
+            "Message": "Device '%1' requested a retry of PLDM command '%2' (PLDM_FWUP_RETRY_REQUEST_UPDATE (0x8E)). The BMC did not automatically retry this request.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
         "PLDMCommandEncodingFailed": {
             "Description": "PLDM Command Request Encode Failure.",
             "Message": "PLDM command '%1' encoding failed for device '%2' with %3.",
