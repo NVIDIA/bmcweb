@@ -10,9 +10,7 @@
             "Message": "Device '%1' cannot activate firmware because its update is incomplete (PLDM ActivateFirmware: PLDM_FWUP_INCOMPLETE_UPDATE (0x85)).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 1,
-            "ParamTypes": [
-                "string"
-            ],
+            "ParamTypes": ["string"],
             "Resolution": "Retry the complete firmware update so all required component images for the device are applied before activation. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -21,9 +19,7 @@
             "Message": "Device '%1' cannot perform the requested self-contained activation because its activation prerequisites are not met (PLDM ActivateFirmware: PLDM_FWUP_SELF_CONTAINED_ACTIVATION_NOT_PERMITTED (0x8C)).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 1,
-            "ParamTypes": [
-                "string"
-            ],
+            "ParamTypes": ["string"],
             "Resolution": "Use the device's supported firmware activation method. If live firmware activation is expected to be supported, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -32,10 +28,7 @@
             "Message": "Self-contained activation status check failed for device '%1': GetStatus returned %2.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -44,10 +37,7 @@
             "Message": "Self-contained activation failed for device '%1': GetStatus returned unexpected states (%2).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -56,10 +46,7 @@
             "Message": "Self-contained activation for device '%1' did not complete before the BMC polling window derived from the device-reported estimated activation time of %2 seconds expired.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -68,11 +55,7 @@
             "Message": "Device '%1' rejected component '%2' for PLDM command 'UpdateComponent' (component compatibility response code: %3).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 3,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string"],
             "Resolution": "Verify that the firmware package contains a compatible and complete image set for the target, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -81,11 +64,7 @@
             "Message": "Device '%1' reported that component '%2' in firmware package '%3' is unsupported (PLDM PassComponentTable: COMPONENT_NOT_SUPPORTED (0x06)). The update continues using the existing component-update policy.",
             "MessageSeverity": "OK",
             "NumberOfArgs": 3,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string"],
             "Resolution": "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
             "Severity": "OK"
         },
@@ -94,10 +73,7 @@
             "Message": "Device '%1' reported an incomplete component image set for component '%2' (PLDM PassComponentTable: INCOMPLETE_COMPONENT_IMAGE_SET (0x08)). The update continues using the existing component-update policy.",
             "MessageSeverity": "OK",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
             "Severity": "OK"
         },
@@ -106,11 +82,7 @@
             "Message": "Device '%1' reported component response code '%3' for component '%2' in PassComponentTable. The update continues using the existing component-update policy.",
             "MessageSeverity": "OK",
             "NumberOfArgs": 3,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string"],
             "Resolution": "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
             "Severity": "OK"
         },
@@ -119,9 +91,7 @@
             "Message": "Device '%1' cannot enter firmware update mode (PLDM_FWUP_UNABLE_TO_INITIATE_UPDATE (0x8A)).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 1,
-            "ParamTypes": [
-                "string"
-            ],
+            "ParamTypes": ["string"],
             "Resolution": "Wait for background copy operation to complete and rate limit threshold to be cleared.",
             "Severity": "Critical"
         },
@@ -130,10 +100,7 @@
             "Message": "Device '%1' is already in firmware update mode and cannot process PLDM command '%2' (PLDM_FWUP_ALREADY_IN_UPDATE_MODE (0x81)).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Wait for the existing firmware update to complete, then retry. If the device remains in update mode, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -142,10 +109,7 @@
             "Message": "Device '%1' requested a retry of PLDM command '%2' (PLDM_FWUP_RETRY_REQUEST_UPDATE (0x8E)). The BMC did not automatically retry this request.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -154,11 +118,7 @@
             "Message": "PLDM command '%1' encoding failed for device '%2' with %3.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 3,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC logs and contact support.",
             "Severity": "Critical"
         },
@@ -167,11 +127,7 @@
             "Message": "PLDM command '%1' for device '%2' failed with completion code %3.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 3,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -180,12 +136,7 @@
             "Message": "PLDM command '%1' decoding failed for device '%2' with %3. Received bytes: %4.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 4,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -194,10 +145,7 @@
             "Message": "PLDM command '%1' timed out waiting for a response from device '%2'.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -206,12 +154,7 @@
             "Message": "PLDM command '%1' was rejected by device '%2' with %3. Request bytes: %4.",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 4,
-            "ParamTypes": [
-                "string",
-                "string",
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string", "string", "string"],
             "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs, including the request bytes, and contact support.",
             "Severity": "Critical"
         },
@@ -220,10 +163,7 @@
             "Message": "Device '%1' is not ready to process PLDM command '%2' (PLDM_ERROR_NOT_READY (0x04)).",
             "MessageSeverity": "Critical",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "Wait for the device to become ready, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
             "Severity": "Critical"
         },
@@ -232,10 +172,7 @@
             "Message": "PLDM firmware package version '%1' has multiple Firmware Device ID Records matching device '%2'. The first matching record will be used.",
             "MessageSeverity": "OK",
             "NumberOfArgs": 2,
-            "ParamTypes": [
-                "string",
-                "string"
-            ],
+            "ParamTypes": ["string", "string"],
             "Resolution": "No action is required for the current update. For subsequent updates, use a firmware package in which only one Firmware Device ID Record matches each device.",
             "Severity": "OK"
         },
