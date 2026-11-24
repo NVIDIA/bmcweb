@@ -33,12 +33,99 @@ TEST(NvidiaUpdateRegistry, EntriesAlphabetical)
 {
     // parse_registries.py emits entries sorted by message key; the Index enum
     // is positional, so ordering is load-bearing.
-    ASSERT_EQ(Reg::registry.size(), 60U);
+    ASSERT_EQ(Reg::registry.size(), 79U);
     for (size_t i = 1; i < Reg::registry.size(); i++)
     {
         EXPECT_LT(std::string_view(Reg::registry[i - 1].first),
                   std::string_view(Reg::registry[i].first))
             << "registry not sorted at index " << i;
+    }
+}
+
+TEST(NvidiaUpdateRegistry, CommandReportingEntriesRenderWithoutPlaceholders)
+{
+    const std::array<std::pair<std::string_view, Reg::Index>, 19> entries{{
+        {"ComponentImageNotSupported", Reg::Index::componentImageNotSupported},
+        {"ComponentImageSetIncomplete",
+         Reg::Index::componentImageSetIncomplete},
+        {"ComponentUpdateRejected", Reg::Index::componentUpdateRejected},
+        {"FirmwareDeviceAlreadyInUpdateMode",
+         Reg::Index::firmwareDeviceAlreadyInUpdateMode},
+        {"FirmwareDeviceUnableToEnterUpdateMode",
+         Reg::Index::firmwareDeviceUnableToEnterUpdateMode},
+        {"FirmwareDeviceUpdateIncomplete",
+         Reg::Index::firmwareDeviceUpdateIncomplete},
+        {"FirmwarePackageDuplicateDeviceMatch",
+         Reg::Index::firmwarePackageDuplicateDeviceMatch},
+        {"FirmwareUpdateRetryRequested",
+         Reg::Index::firmwareUpdateRetryRequested},
+        {"PLDMCommandDecodingFailed", Reg::Index::pLDMCommandDecodingFailed},
+        {"PLDMCommandEncodingFailed", Reg::Index::pLDMCommandEncodingFailed},
+        {"PLDMCommandFailed", Reg::Index::pLDMCommandFailed},
+        {"PLDMCommandInputInvalid", Reg::Index::pLDMCommandInputInvalid},
+        {"PLDMCommandResponseTimedOut",
+         Reg::Index::pLDMCommandResponseTimedOut},
+        {"PLDMComponentResponseFailed",
+         Reg::Index::pLDMComponentResponseFailed},
+        {"PLDMDeviceNotReady", Reg::Index::pLDMDeviceNotReady},
+        {"SelfContainedActivationFailed",
+         Reg::Index::selfContainedActivationFailed},
+        {"SelfContainedActivationNotPermitted",
+         Reg::Index::selfContainedActivationNotPermitted},
+        {"SelfContainedActivationStatusCheckFailed",
+         Reg::Index::selfContainedActivationStatusCheckFailed},
+        {"SelfContainedActivationTimedOut",
+         Reg::Index::selfContainedActivationTimedOut},
+    }};
+    for (const auto& [key, registryIndex] : entries)
+    {
+        SCOPED_TRACE(key);
+        const auto index = static_cast<size_t>(registryIndex);
+        ASSERT_LT(index, Reg::registry.size());
+        ASSERT_EQ(std::string_view(Reg::registry[index].first), key);
+        const auto& definition = Reg::registry[index].second;
+        const std::array<std::string_view, 4> args{
+            "command-or-device", "component-or-command", "code", "packet"};
+        ASSERT_LE(definition.numberOfArgs, args.size());
+        nlohmann::json::object_t message =
+            getLogFromRegistry(Reg::header, Reg::registry, index,
+                               std::span(args).first(definition.numberOfArgs));
+        EXPECT_EQ(message.at("MessageId"),
+                  "NvidiaUpdate.1.4." + std::string(key));
+        EXPECT_EQ(message.at("MessageArgs").size(), definition.numberOfArgs);
+        EXPECT_EQ(message.at("Message").get<std::string>().find('%'),
+                  std::string::npos);
+        EXPECT_FALSE(message.at("Resolution").get<std::string>().empty());
+    }
+}
+
+TEST(NvidiaUpdateRegistry, ComponentTableResponsesAreInformational)
+{
+    for (const auto* const key :
+         {"ComponentImageNotSupported", "ComponentImageSetIncomplete",
+          "PLDMComponentResponseFailed", "FirmwarePackageDuplicateDeviceMatch"})
+    {
+        for (const auto& entry : Reg::registry)
+        {
+            if (std::string_view(entry.first) == key)
+            {
+                EXPECT_STREQ(entry.second.messageSeverity, "OK");
+            }
+        }
+    }
+}
+
+TEST(NvidiaUpdateRegistry, RetryRequestedDoesNotClaimAutomaticRetries)
+{
+    for (const auto& entry : Reg::registry)
+    {
+        if (std::string_view(entry.first) == "FirmwareUpdateRetryRequested")
+        {
+            EXPECT_EQ(entry.second.numberOfArgs, 2U);
+            EXPECT_NE(std::string_view(entry.second.message)
+                          .find("did not automatically retry"),
+                      std::string_view::npos);
+        }
     }
 }
 
