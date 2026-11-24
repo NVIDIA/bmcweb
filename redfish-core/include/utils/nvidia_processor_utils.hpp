@@ -3317,13 +3317,19 @@ struct GpuPStateDriverState
  *  update_service.hpp. We still READ DriverState here because it gates
  *  PState; we just do not write it to the ProcessorMetrics response.
  *
+ *  Nothing is written when the PState interface is missing, so a GPU
+ *  that does not support P-state telemetry (every platform that does not
+ *  opt in through the nsmd GPUSWInventory feature params) keeps the
+ *  response it had before; in particular no `Oem.Nvidia` node is created
+ *  for it.
+ *
  *  Pure function (no D-Bus I/O), making it fully unit-testable.
  *
- *  @param nvidia  The `Oem.Nvidia` JSON node to populate. Caller must have
- *                 already set `@odata.type`.
- *  @param state   Collected per-reader results.
+ *  @param root   The ProcessorMetrics response root; the `Oem.Nvidia`
+ *                `@odata.type` and `PState` are written beneath it.
+ *  @param state  Collected per-reader results.
  */
-inline void applyGpuPStateDriverGating(nlohmann::json& nvidia,
+inline void applyGpuPStateDriverGating(nlohmann::json& root,
                                        const GpuPStateDriverState& state)
 {
     // No PState interface means the GPU does not support P-state
@@ -3343,6 +3349,9 @@ inline void applyGpuPStateDriverGating(nlohmann::json& nvidia,
     {
         pstate = toPStateString(state.pstateRaw);
     }
+    nlohmann::json& nvidia = root["Oem"]["Nvidia"];
+    nvidia["@odata.type"] =
+        "#NvidiaProcessorMetrics.v1_8_0.NvidiaGPUProcessorMetrics";
     nvidia["PState"] = pstate ? nlohmann::json(*pstate) : nullptr;
 }
 

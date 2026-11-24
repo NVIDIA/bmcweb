@@ -549,6 +549,8 @@ constexpr const char* kDriverUnknown =
 constexpr const char* kPStateP5 = "com.nvidia.Gpu.PState.PStateType.P5";
 constexpr const char* kPStateUnknown =
     "com.nvidia.Gpu.PState.PStateType.Unknown";
+constexpr const char* kGpuMetricsType =
+    "#NvidiaProcessorMetrics.v1_8_0.NvidiaGPUProcessorMetrics";
 
 TEST(ApplyGpuPStateDriverGating, DriverLoadedAndKnownPState)
 {
@@ -558,10 +560,13 @@ TEST(ApplyGpuPStateDriverGating, DriverLoadedAndKnownPState)
     s.pstateStatus = GpuPStateDriverState::Status::Value;
     s.pstateRaw = kPStateP5;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia["PState"], "P5");
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
+
+    EXPECT_EQ(nvidia.at("PState"), "P5");
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -576,10 +581,13 @@ TEST(ApplyGpuPStateDriverGating, DriverNotLoadedForcesPStateNull)
     s.pstateStatus = GpuPStateDriverState::Status::Value;
     s.pstateRaw = kPStateP5;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia["PState"], nullptr);
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
+
+    EXPECT_EQ(nvidia.at("PState"), nullptr);
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -591,10 +599,13 @@ TEST(ApplyGpuPStateDriverGating, DriverUnknownKeepsPStateNull)
     s.pstateStatus = GpuPStateDriverState::Status::Value;
     s.pstateRaw = kPStateP5;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia["PState"], nullptr);
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
+
+    EXPECT_EQ(nvidia.at("PState"), nullptr);
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -605,10 +616,13 @@ TEST(ApplyGpuPStateDriverGating, DriverInterfaceMissingKeepsPStateNull)
     s.pstateStatus = GpuPStateDriverState::Status::Value;
     s.pstateRaw = kPStateP5;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia["PState"], nullptr);
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
+
+    EXPECT_EQ(nvidia.at("PState"), nullptr);
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -623,10 +637,13 @@ TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateUnknownIsNull)
     s.pstateStatus = GpuPStateDriverState::Status::Value;
     s.pstateRaw = kPStateUnknown;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia["PState"], nullptr);
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
+
+    EXPECT_EQ(nvidia.at("PState"), nullptr);
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -639,11 +656,14 @@ TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateUndeterminedIsNull)
     s.driverRaw = kDriverLoaded;
     s.pstateStatus = GpuPStateDriverState::Status::Value;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
+
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
 
     ASSERT_TRUE(nvidia.contains("PState"));
-    EXPECT_EQ(nvidia["PState"], nullptr);
+    EXPECT_EQ(nvidia.at("PState"), nullptr);
     EXPECT_FALSE(nvidia.contains("DriverLoaded"));
 }
 
@@ -656,11 +676,10 @@ TEST(ApplyGpuPStateDriverGating, DriverLoadedWithPStateInterfaceMissingOmits)
     s.driverRaw = kDriverLoaded;
     s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_FALSE(nvidia.contains("PState"));
-    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+    EXPECT_TRUE(root.empty());
 }
 
 TEST(ApplyGpuPStateDriverGating, DriverNotLoadedWithPStateInterfaceMissingOmits)
@@ -670,39 +689,58 @@ TEST(ApplyGpuPStateDriverGating, DriverNotLoadedWithPStateInterfaceMissingOmits)
     s.driverRaw = kDriverNotLoaded;
     s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
 
-    nlohmann::json nvidia = nlohmann::json::object();
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = nlohmann::json::object();
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_FALSE(nvidia.contains("PState"));
-    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
+    EXPECT_TRUE(root.empty());
 }
 
-TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingLeavesNodeUntouched)
+TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingLeavesResponseUntouched)
 {
+    // A GPU without the PState interface (a platform that has not opted
+    // in) must keep exactly the response it had: no Oem.Nvidia node, no
+    // @odata.type, no PState.
     GpuPStateDriverState s;
-    s.driverStatus = GpuPStateDriverState::Status::Value;
-    s.driverRaw = kDriverLoaded;
+    s.driverStatus = GpuPStateDriverState::Status::InterfaceMissing;
     s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
 
-    nlohmann::json nvidia = {{"@odata.type", "#NvidiaProcessorMetrics"}};
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root = {{"Id", "ProcessorMetrics"}};
+    const nlohmann::json before = root;
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_EQ(nvidia.size(), 1U);
-    EXPECT_FALSE(nvidia.contains("PState"));
-    EXPECT_FALSE(nvidia.contains("DriverLoaded"));
-    EXPECT_EQ(nvidia["@odata.type"], "#NvidiaProcessorMetrics");
+    EXPECT_EQ(root, before);
 }
 
-TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingOnNullNodeIsNoOp)
+TEST(ApplyGpuPStateDriverGating, PStateInterfaceMissingOnNullRootIsNoOp)
 {
     GpuPStateDriverState s;
     s.driverStatus = GpuPStateDriverState::Status::InterfaceMissing;
     s.pstateStatus = GpuPStateDriverState::Status::InterfaceMissing;
 
-    nlohmann::json nvidia;
-    applyGpuPStateDriverGating(nvidia, s);
+    nlohmann::json root;
+    applyGpuPStateDriverGating(root, s);
 
-    EXPECT_TRUE(nvidia.is_null());
+    EXPECT_TRUE(root.is_null());
+}
+
+TEST(ApplyGpuPStateDriverGating, KeepsOtherOemNvidiaProperties)
+{
+    // Other ProcessorMetrics handlers populate Oem.Nvidia too; the helper
+    // must add to that node rather than replace it.
+    GpuPStateDriverState s;
+    s.driverStatus = GpuPStateDriverState::Status::Value;
+    s.driverRaw = kDriverLoaded;
+    s.pstateStatus = GpuPStateDriverState::Status::Value;
+    s.pstateRaw = kPStateP5;
+
+    nlohmann::json root;
+    root["Oem"]["Nvidia"]["PowerBreakPerformanceState"] = "Normal";
+    applyGpuPStateDriverGating(root, s);
+
+    const nlohmann::json& nvidia = root.at("Oem").at("Nvidia");
+    EXPECT_EQ(nvidia.at("PowerBreakPerformanceState"), "Normal");
+    EXPECT_EQ(nvidia.at("PState"), "P5");
+    EXPECT_EQ(nvidia.at("@odata.type"), kGpuMetricsType);
 }
 
 // --- Driver tri-state classifier + SoftwareInventory.Status.State mapping ---
