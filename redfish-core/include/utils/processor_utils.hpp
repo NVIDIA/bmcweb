@@ -187,7 +187,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                     }
                     aResp->res
                         .jsonValue["PCIeErrors"]["CorrectableErrorCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "nonfeCount")
                 {
@@ -198,7 +198,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["NonFatalErrorCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "feCount")
                 {
@@ -209,7 +209,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["FatalErrorCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "L0ToRecoveryCount")
                 {
@@ -220,7 +220,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["L0ToRecoveryCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "ReplayCount")
                 {
@@ -231,7 +231,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["ReplayCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "ReplayRolloverCount")
                 {
@@ -242,7 +242,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["ReplayRolloverCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "NAKSentCount")
                 {
@@ -253,7 +253,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["NAKSentCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "NAKReceivedCount")
                 {
@@ -264,7 +264,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                         return;
                     }
                     aResp->res.jsonValue["PCIeErrors"]["NAKReceivedCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
                 else if (property.first == "UnsupportedRequestCount")
                 {
@@ -277,7 +277,7 @@ inline void getPCIeErrorData(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                     }
                     aResp->res
                         .jsonValue["PCIeErrors"]["UnsupportedRequestCount"] =
-                        nvidia::nsm_utils::tryConvertToInt64(*value);
+                        ::nvidia::nsm_utils::tryConvertToInt64(*value);
                 }
             }
         });
