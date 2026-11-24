@@ -150,7 +150,8 @@ inline std::optional<std::string> serializeShmemReportDirect(
     bool oemReport, int64_t sensingIntervalMs, int64_t staleLimitMs)
 {
     std::string out;
-    out.reserve(512 + values.size() * (oemReport ? 330 : 190));
+    // Measured on HMC reports: 218-244 bytes per value, 377 with Oem
+    out.reserve(512 + values.size() * (oemReport ? 420 : 260));
     auto str = [&out](std::string_view v) {
         return direct_json::appendString(out, v);
     };
