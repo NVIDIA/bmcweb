@@ -129,7 +129,7 @@ TEST(PLDMUpdateCtx, RejectsImageDataOverLimit)
     EXPECT_EQ(asyncResp->res.resultInt(), 413);
     EXPECT_EQ(asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageSizeExceeded");
+              "NvidiaUpdate.1.4.FirmwarePackageSizeExceeded");
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]
                                       ["MessageArgs"][0],
               "nvfw_release.fwpkg");
@@ -200,7 +200,7 @@ TEST(PLDMUpdateCtx, FailedStagingWriteReportsStagingError)
         EXPECT_EQ(ctx->bytesWritten, 1U);
         EXPECT_EQ(asyncResp->res.resultInt(), 507);
         EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-                  "NvidiaUpdate.1.3.FirmwarePackageStagingError");
+                  "NvidiaUpdate.1.4.FirmwarePackageStagingError");
         EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
                   "nvfw_release.fwpkg");
     }
@@ -237,13 +237,13 @@ TEST(PLDMUpdateCtx, FailedStagingFlushStopsDispatch)
         {
             EXPECT_EQ(asyncResp->res.resultInt(), 507);
             EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-                      "NvidiaUpdate.1.3.FirmwarePackageStagingError");
+                      "NvidiaUpdate.1.4.FirmwarePackageStagingError");
         }
         else
         {
             EXPECT_EQ(asyncResp->res.resultInt(), 409);
             EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-                      "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+                      "NvidiaUpdate.1.4.FirmwareUpdateInProgress");
         }
     }
 }
@@ -397,7 +397,7 @@ TEST(GetUpdateMessage, RendersTypedNvidiaUpdateMessage)
         getUpdateMessage("NvidiaUpdate.1.3.FirmwareDownloadTimedOut", args);
 
     EXPECT_EQ(message["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareDownloadTimedOut");
+              "NvidiaUpdate.1.4.FirmwareDownloadTimedOut");
     EXPECT_EQ(message["MessageArgs"], args);
     EXPECT_EQ(message["MessageSeverity"], "Critical");
     EXPECT_EQ(message["Message"],
@@ -569,7 +569,7 @@ TEST(StartRequest, UnrecognizedTargetReportsFirmwareUpdateTargetInvalid)
 
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateTargetInvalid");
+              "NvidiaUpdate.1.4.FirmwareUpdateTargetInvalid");
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
               "/redfish/v1/Chassis/HGX_Chassis_0/../FW_0");
 }
@@ -675,7 +675,7 @@ TEST(HandleStartUpdateError, AgentRejectionReportsInitiationError)
     // The agent answered and refused the request; bmcweb itself did not fail.
     EXPECT_EQ(asyncResp->res.resultInt(), 503);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateInitiationError");
+              "NvidiaUpdate.1.4.FirmwareUpdateInitiationError");
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
               "nvfw_release.fwpkg");
 }
@@ -701,7 +701,7 @@ TEST(PLDMUpdateCtx, EmptyPackageIsRejectedBeforeDispatch)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageEmpty");
+              "NvidiaUpdate.1.4.FirmwarePackageEmpty");
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
               "nvfw_release.fwpkg");
     // The update guard is not claimed for a request that is rejected.
@@ -1210,7 +1210,7 @@ TEST(UpdateInProgressGate, LocalUpdateRejectedOnceTargetsKnown)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 409);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+              "NvidiaUpdate.1.4.FirmwareUpdateInProgress");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0],
               "/redfish/v1/TaskService/Tasks");
 }
@@ -1252,7 +1252,7 @@ TEST(UpdateInProgressGate, SoftwareUpdateRejectedAtDispatch)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 409);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+              "NvidiaUpdate.1.4.FirmwareUpdateInProgress");
 }
 
 TEST(UpdateInProgressGate, PldmUpdateRejectedAtDispatch)
@@ -1275,7 +1275,7 @@ TEST(UpdateInProgressGate, PldmUpdateRejectedAtDispatch)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 409);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+              "NvidiaUpdate.1.4.FirmwareUpdateInProgress");
 }
 
 TEST(UpdateInProgressGate, HeaderStageDoesNotRejectWhileUpdateInFlight)
@@ -1308,7 +1308,7 @@ TEST(MultipartPartOrder, UnknownFirstPartIsRejected)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(OnDataAvailable, AcceptsExactLimitAndRejectsNextByte)
@@ -1335,7 +1335,7 @@ TEST(OnDataAvailable, AcceptsExactLimitAndRejectsNextByte)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 413);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageSizeExceeded");
+              "NvidiaUpdate.1.4.FirmwarePackageSizeExceeded");
 }
 
 TEST(OnHeadersComplete, UpdateFileFirstEntersStagingState)
@@ -1378,7 +1378,7 @@ TEST(OnHeadersComplete, UpdateFileWithWrongContentTypeIsRejected)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(ctx->asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(OnHeadersComplete, UpdateFileWithOctetStreamContentTypeAccepted)
@@ -1409,7 +1409,7 @@ TEST(OnHeadersComplete, SecondUpdateFileAfterStagingRejected)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0],
               "duplicate UpdateFile part");
 }
@@ -1475,7 +1475,7 @@ TEST(OnDataAvailable, RejectsStagedFileOverImageLimit)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 413);
     EXPECT_FALSE(ctx->stagedUpdateFile);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageSizeExceeded");
+              "NvidiaUpdate.1.4.FirmwarePackageSizeExceeded");
 }
 
 TEST(OnDataAvailable, StagingStateWithoutMemfdFailsInsteadOfCrashing)
@@ -1492,7 +1492,7 @@ TEST(OnDataAvailable, StagingStateWithoutMemfdFailsInsteadOfCrashing)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 507);
     EXPECT_EQ(ctx->asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageStagingError");
+              "NvidiaUpdate.1.4.FirmwarePackageStagingError");
 }
 
 TEST(OnSectionComplete, StagedFileExpectsUpdateParametersNext)
@@ -1535,7 +1535,7 @@ TEST(MultipartPartOrder, FileFirstRejectsParametersWithoutContentType)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(ctx->asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(MultipartPartOrder, FileFirstRejectsDuplicateUpdateParameters)
@@ -1555,7 +1555,7 @@ TEST(MultipartPartOrder, FileFirstRejectsDuplicateUpdateParameters)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(ctx->asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(MultipartPartOrder, FileFirstRejectsDuplicateUpdateFile)
@@ -1574,7 +1574,7 @@ TEST(MultipartPartOrder, FileFirstRejectsDuplicateUpdateFile)
     EXPECT_FALSE(ctx->stagedUpdateFile);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0],
               "duplicate UpdateFile part");
 }
@@ -1662,7 +1662,7 @@ TEST(OnHeadersComplete, FileFirstThirdPartRejectedBeforeDispatch)
     EXPECT_FALSE(ctx->isLocal);
     EXPECT_FALSE(ctx->stagedUpdateFile);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(OnHeadersComplete, UnexpectedPartAfterDispatchFails)
@@ -1676,7 +1676,7 @@ TEST(OnHeadersComplete, UnexpectedPartAfterDispatchFails)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(OnHeadersComplete, UnexpectedPartDuringSatInfoWaitFails)
@@ -1690,7 +1690,7 @@ TEST(OnHeadersComplete, UnexpectedPartDuringSatInfoWaitFails)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(OnHeadersComplete, TrailingPartAfterCompletionIsRejected)
@@ -1704,7 +1704,7 @@ TEST(OnHeadersComplete, TrailingPartAfterCompletionIsRejected)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.MalformedMultipartRequest");
+              "NvidiaUpdate.1.4.MalformedMultipartRequest");
 }
 
 TEST(ReplayStagedFileChunk, AbortsAfterRequestFailureInsteadOfWedging)
@@ -1915,7 +1915,7 @@ TEST(HandlePostHeaders, NonMultipartContentTypeNamesTheExpectedValue)
     EXPECT_EQ(asyncResp->res.resultInt(), 415);
     EXPECT_EQ(asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "NvidiaUpdate.1.3.HeaderValueInvalid");
+              "NvidiaUpdate.1.4.HeaderValueInvalid");
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]
                                       ["MessageArgs"][2],
               "multipart/form-data");
@@ -1990,7 +1990,7 @@ TEST(AfterGetSubtreePaths, UnknownTargetIsNamedInTheError)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateTargetInvalid");
+              "NvidiaUpdate.1.4.FirmwareUpdateTargetInvalid");
     // The operator needs to know which entry was rejected, not just that
     // "Targets" was bad.
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0], target);
@@ -2013,7 +2013,7 @@ TEST(AfterGetSubtreePaths, UnparsableTargetDoesNotAbort)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateTargetInvalid");
+              "NvidiaUpdate.1.4.FirmwareUpdateTargetInvalid");
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0], target);
 }
 
@@ -2415,7 +2415,7 @@ TEST_F(FirmwareUpdateTaskTest, InProgressRejectionNamesTheRunningTask)
 
     EXPECT_EQ(asyncResp->res.resultInt(), 409);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+              "NvidiaUpdate.1.4.FirmwareUpdateInProgress");
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
               std::format("/redfish/v1/TaskService/Tasks/{}",
                           updateTask->index));

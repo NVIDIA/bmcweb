@@ -2,9 +2,21 @@
     "@Redfish.Copyright": "Copyright 2024 Nvidia. All rights reserved.",
     "@odata.type": "#MessageRegistry.v1_4_0.MessageRegistry",
     "Description": "This registry defines the update messages for Nvidia.",
-    "Id": "NvidiaUpdate.1.3.0",
+    "Id": "NvidiaUpdate.1.4.0",
     "Language": "en",
     "Messages": {
+        "FirmwarePackageDuplicateDeviceMatch": {
+            "Description": "Multiple Firmware Device ID Records Match This Device.",
+            "Message": "PLDM firmware package version '%1' has multiple Firmware Device ID Records matching device '%2'. The first matching record will be used.",
+            "MessageSeverity": "OK",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "No action is required for the current update. For subsequent updates, use a firmware package in which only one Firmware Device ID Record matches each device.",
+            "Severity": "OK"
+        },
         "ComponentUpdateSkipped": {
             "Description": "Indicates that update of component has been skipped",
             "Message": "The update operation for the component %1 is skipped because %2.",
@@ -549,5 +561,5 @@
     "Name": "Nvidia Message Registry",
     "OwningEntity": "Nvidia",
     "RegistryPrefix": "NvidiaUpdate",
-    "RegistryVersion": "1.3.0"
+    "RegistryVersion": "1.4.0"
 }

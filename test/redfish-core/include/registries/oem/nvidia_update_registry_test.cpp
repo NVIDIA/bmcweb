@@ -25,7 +25,7 @@ TEST(NvidiaUpdateRegistry, HeaderIdentity)
 {
     EXPECT_STREQ(Reg::header.registryPrefix, "NvidiaUpdate");
     EXPECT_EQ(Reg::header.versionMajor, 1U);
-    EXPECT_EQ(Reg::header.versionMinor, 3U);
+    EXPECT_EQ(Reg::header.versionMinor, 4U);
     EXPECT_EQ(Reg::header.versionPatch, 0U);
 }
 
@@ -105,7 +105,7 @@ TEST(NvidiaUpdateRegistry, RenderedMessageIdIsTwoPart)
         static_cast<size_t>(Reg::Index::firmwarePackageComponentImageMissing),
         std::to_array<std::string_view>({name}));
     EXPECT_EQ(log["MessageId"],
-              "NvidiaUpdate.1.3.FirmwarePackageComponentImageMissing");
+              "NvidiaUpdate.1.4.FirmwarePackageComponentImageMissing");
     EXPECT_EQ(log["MessageSeverity"], "Critical");
     const std::string* message = log["Message"].get_ptr<const std::string*>();
     ASSERT_NE(message, nullptr);
@@ -119,7 +119,7 @@ TEST(NvidiaUpdateRegistry, SummaryRendersWithNoArgs)
     nlohmann::json::object_t log = getLogFromRegistry(
         Reg::header, Reg::registry,
         static_cast<size_t>(Reg::Index::preUpdateValidationFailed), {});
-    EXPECT_EQ(log["MessageId"], "NvidiaUpdate.1.3.PreUpdateValidationFailed");
+    EXPECT_EQ(log["MessageId"], "NvidiaUpdate.1.4.PreUpdateValidationFailed");
     EXPECT_EQ(
         log["Message"],
         "The firmware update request was rejected because one or more target components failed pre-update validation.");
