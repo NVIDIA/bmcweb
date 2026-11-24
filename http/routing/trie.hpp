@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <format>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -104,8 +105,61 @@ class Trie
     void validate()
     {
         optimize();
+        compact();
     }
 
+  private:
+    // Drops the nodes optimize() left unreachable
+    void compact()
+    {
+        constexpr unsigned unseen = std::numeric_limits<unsigned>::max();
+        std::vector<unsigned> newIndex(nodes.size(), unseen);
+        std::vector<unsigned> order{0};
+        newIndex[0] = 0;
+        auto visit = [&newIndex, &order](size_t idx) {
+            if (idx != 0U && newIndex[idx] == unseen)
+            {
+                newIndex[idx] = static_cast<unsigned>(order.size());
+                order.push_back(static_cast<unsigned>(idx));
+            }
+        };
+        size_t next = 0;
+        while (next < order.size())
+        {
+            const ContainedType& node = nodes[order[next++]];
+            visit(node.stringParamChild);
+            visit(node.pathParamChild);
+            for (const typename ContainedType::ChildMap::value_type& kv :
+                 node.children)
+            {
+                visit(kv.second);
+            }
+        }
+        std::vector<ContainedType> kept;
+        kept.reserve(order.size());
+        for (unsigned old : order)
+        {
+            ContainedType node = std::move(nodes[old]);
+            if (node.stringParamChild != 0U)
+            {
+                node.stringParamChild = newIndex[node.stringParamChild];
+            }
+            if (node.pathParamChild != 0U)
+            {
+                node.pathParamChild = newIndex[node.pathParamChild];
+            }
+            for (typename ContainedType::ChildMap::value_type& kv :
+                 node.children)
+            {
+                kv.second = newIndex[kv.second];
+            }
+            node.children.shrink_to_fit();
+            kept.push_back(std::move(node));
+        }
+        nodes = std::move(kept);
+    }
+
+  public:
     void findRouteIndexesHelper(std::string_view reqUrl,
                                 std::vector<unsigned>& routeIndexes,
                                 const ContainedType& node) const

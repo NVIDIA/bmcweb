@@ -182,7 +182,10 @@ class Router
         for (PerMethod& perMethod : perMethods)
         {
             perMethod.trie.validate();
+            perMethod.rules.shrink_to_fit();
         }
+        upgradeRoutes.rules.shrink_to_fit();
+        allRules.shrink_to_fit();
     }
 
     struct FindRoute
