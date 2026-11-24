@@ -640,6 +640,77 @@ static constexpr std::array registry =
             "Correct the multipart request formatting and resubmit the request.",
         }},
     MessageEntry{
+        "PLDMCommandDecodingFailed",
+        {
+            "PLDM Command Response Decode Failure.",
+            "PLDM command '%1' decoding failed for device '%2' with %3. Received bytes: %4.",
+            "Critical",
+            4,
+            {
+                "string",
+                "string",
+                "string",
+                "string",
+            },
+            "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+        }},
+    MessageEntry{
+        "PLDMCommandEncodingFailed",
+        {
+            "PLDM Command Request Encode Failure.",
+            "PLDM command '%1' encoding failed for device '%2' with %3.",
+            "Critical",
+            3,
+            {
+                "string",
+                "string",
+                "string",
+            },
+            "Retry the firmware update. If the failure recurs, collect the BMC logs and contact support.",
+        }},
+    MessageEntry{
+        "PLDMCommandFailed",
+        {
+            "PLDM Command Invalid Response.",
+            "PLDM command '%1' for device '%2' failed with completion code %3.",
+            "Critical",
+            3,
+            {
+                "string",
+                "string",
+                "string",
+            },
+            "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+        }},
+    MessageEntry{
+        "PLDMCommandInputInvalid",
+        {
+            "PLDM Command Request Length Rejected.",
+            "PLDM command '%1' was rejected by device '%2' with %3. Request bytes: %4.",
+            "Critical",
+            4,
+            {
+                "string",
+                "string",
+                "string",
+                "string",
+            },
+            "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs, including the request bytes, and contact support.",
+        }},
+    MessageEntry{
+        "PLDMCommandResponseTimedOut",
+        {
+            "PLDM Command Response Timeout.",
+            "PLDM command '%1' timed out waiting for a response from device '%2'.",
+            "Critical",
+            2,
+            {
+                "string",
+                "string",
+            },
+            "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+        }},
+    MessageEntry{
         "PLDMCommandTimedOut",
         {
             "Reports a firmware update status or failure.",
@@ -651,6 +722,19 @@ static constexpr std::array registry =
                 "string",
             },
             "Retry the firmware update. If the failure persists, collect the BMC and target-device logs and contact support.",
+        }},
+    MessageEntry{
+        "PLDMDeviceNotReady",
+        {
+            "Device Not Ready for a PLDM Command.",
+            "Device '%1' is not ready to process PLDM command '%2' (PLDM_ERROR_NOT_READY (0x04)).",
+            "Critical",
+            2,
+            {
+                "string",
+                "string",
+            },
+            "Wait for the device to become ready, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
         }},
     MessageEntry{
         "PackageHeaderChecksumMismatch",
@@ -853,19 +937,25 @@ enum class Index
     headerValueInvalid = 45,
     imageCopyCompleted = 46,
     malformedMultipartRequest = 47,
-    pLDMCommandTimedOut = 48,
-    packageHeaderChecksumMismatch = 49,
-    packagePayloadChecksumMismatch = 50,
-    packageSignatureIntegrityFailed = 51,
-    packageSignatureRequired = 52,
-    packageSignatureVerificationFailed = 53,
-    preUpdateValidationFailed = 54,
-    recoveryStarted = 55,
-    recoverySuccessful = 56,
-    requestedTargetNotSupportedByPackage = 57,
-    requestedTargetUnavailableForUpdate = 58,
-    signatureHeaderMalformed = 59,
-    signatureHeaderVersionUnsupported = 60,
+    pLDMCommandDecodingFailed = 48,
+    pLDMCommandEncodingFailed = 49,
+    pLDMCommandFailed = 50,
+    pLDMCommandInputInvalid = 51,
+    pLDMCommandResponseTimedOut = 52,
+    pLDMCommandTimedOut = 53,
+    pLDMDeviceNotReady = 54,
+    packageHeaderChecksumMismatch = 55,
+    packagePayloadChecksumMismatch = 56,
+    packageSignatureIntegrityFailed = 57,
+    packageSignatureRequired = 58,
+    packageSignatureVerificationFailed = 59,
+    preUpdateValidationFailed = 60,
+    recoveryStarted = 61,
+    recoverySuccessful = 62,
+    requestedTargetNotSupportedByPackage = 63,
+    requestedTargetUnavailableForUpdate = 64,
+    signatureHeaderMalformed = 65,
+    signatureHeaderVersionUnsupported = 66,
 };
 }; // struct nvidia_update
 

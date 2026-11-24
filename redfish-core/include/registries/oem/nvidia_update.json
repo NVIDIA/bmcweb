@@ -5,6 +5,84 @@
     "Id": "NvidiaUpdate.1.4.0",
     "Language": "en",
     "Messages": {
+        "PLDMCommandEncodingFailed": {
+            "Description": "PLDM Command Request Encode Failure.",
+            "Message": "PLDM command '%1' encoding failed for device '%2' with %3.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 3,
+            "ParamTypes": [
+                "string",
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC logs and contact support.",
+            "Severity": "Critical"
+        },
+        "PLDMCommandFailed": {
+            "Description": "PLDM Command Invalid Response.",
+            "Message": "PLDM command '%1' for device '%2' failed with completion code %3.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 3,
+            "ParamTypes": [
+                "string",
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "PLDMCommandDecodingFailed": {
+            "Description": "PLDM Command Response Decode Failure.",
+            "Message": "PLDM command '%1' decoding failed for device '%2' with %3. Received bytes: %4.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 4,
+            "ParamTypes": [
+                "string",
+                "string",
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "PLDMCommandResponseTimedOut": {
+            "Description": "PLDM Command Response Timeout.",
+            "Message": "PLDM command '%1' timed out waiting for a response from device '%2'.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
+        "PLDMCommandInputInvalid": {
+            "Description": "PLDM Command Request Length Rejected.",
+            "Message": "PLDM command '%1' was rejected by device '%2' with %3. Request bytes: %4.",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 4,
+            "ParamTypes": [
+                "string",
+                "string",
+                "string",
+                "string"
+            ],
+            "Resolution": "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs, including the request bytes, and contact support.",
+            "Severity": "Critical"
+        },
+        "PLDMDeviceNotReady": {
+            "Description": "Device Not Ready for a PLDM Command.",
+            "Message": "Device '%1' is not ready to process PLDM command '%2' (PLDM_ERROR_NOT_READY (0x04)).",
+            "MessageSeverity": "Critical",
+            "NumberOfArgs": 2,
+            "ParamTypes": [
+                "string",
+                "string"
+            ],
+            "Resolution": "Wait for the device to become ready, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+            "Severity": "Critical"
+        },
         "FirmwarePackageDuplicateDeviceMatch": {
             "Description": "Multiple Firmware Device ID Records Match This Device.",
             "Message": "PLDM firmware package version '%1' has multiple Firmware Device ID Records matching device '%2'. The first matching record will be used.",
