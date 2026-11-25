@@ -16,6 +16,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <ratio>
@@ -227,6 +229,64 @@ std::optional<std::string> toDurationStringFromUint(uint64_t timeMs)
 namespace details
 {
 
+// UTC without the time zone database, which libstdc++ loads and keeps on
+// first use of any zone
+struct UtcZone
+{
+    template <typename Duration>
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    static std::chrono::sys_info get_info(std::chrono::sys_time<Duration> /*t*/)
+    {
+        return {std::chrono::sys_seconds::min(),
+                std::chrono::sys_seconds::max(), std::chrono::seconds(0),
+                std::chrono::minutes(0), "UTC"};
+    }
+    template <typename Duration>
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    static std::chrono::sys_time<Duration> to_sys(
+        std::chrono::local_time<Duration> t)
+    {
+        return std::chrono::sys_time<Duration>(t.time_since_epoch());
+    }
+    template <typename Duration>
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    static std::chrono::sys_time<Duration> to_sys(
+        std::chrono::local_time<Duration> t, std::chrono::choose /*z*/)
+    {
+        return to_sys(t);
+    }
+    template <typename Duration>
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    static std::chrono::local_time<Duration> to_local(
+        std::chrono::sys_time<Duration> t)
+    {
+        return std::chrono::local_time<Duration>(t.time_since_epoch());
+    }
+};
+
+static bool systemZoneIsUtc()
+{
+    static const bool isUtc = [] {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        if (std::getenv("TZ") != nullptr)
+        {
+            return false;
+        }
+        for (const char* path : {"/etc/localtime", "/etc/timezone",
+                                 "/var/db/zoneinfo", "/etc/sysconfig/clock"})
+        {
+            std::error_code ec;
+            if (std::filesystem::exists(
+                    std::filesystem::symlink_status(path, ec)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }();
+    return isUtc;
+}
+
 static const std::chrono::time_zone* getTimeZone(std::string_view tzName = "")
 {
     const std::chrono::time_zone* tz = nullptr;
@@ -248,25 +308,19 @@ static const std::chrono::time_zone* getTimeZone(std::string_view tzName = "")
     return tz;
 }
 
-template <typename IntType, typename Period>
-std::string toISO8061ExtendedStr(
-    const std::chrono::duration<IntType, Period> dur, std::string_view tzName)
+template <typename IntType, typename Period, typename ZonePtr>
+std::string toISO8061ExtendedStrIn(
+    const std::chrono::duration<IntType, Period> dur, ZonePtr tz)
 {
     using namespace std::literals::chrono_literals;
     static_assert(sizeof(IntType) <= sizeof(uint64_t),
                   "IntType must be less than or equal to uint64_t");
     using SubType = std::chrono::duration<uint64_t, Period>;
-
-    const std::chrono::time_zone* tz = getTimeZone(tzName);
-    if (tz == nullptr)
-    {
-        BMCWEB_LOG_ERROR("Cannot find time zone: {}", tzName);
-        return "";
-    }
+    using Zoned = std::chrono::zoned_time<SubType, ZonePtr>;
 
     std::chrono::sys_time<SubType> sysTimeOriginal(dur);
 
-    std::chrono::zoned_time<SubType> zonedTime(tz, sysTimeOriginal);
+    Zoned zonedTime(tz, sysTimeOriginal);
 
     // Protect against integer overflow/underflow when adding offset
     std::chrono::local_time<SubType> duration(zonedTime.get_local_time());
@@ -280,7 +334,7 @@ std::string toISO8061ExtendedStr(
     using std::chrono::January;
     std::chrono::year_month_day tzEpoch(1970y, January, 1d);
     std::chrono::local_days tzEpochDays(tzEpoch);
-    std::chrono::zoned_time<SubType> tzMin(tz, tzEpochDays);
+    Zoned tzMin(tz, tzEpochDays);
     // We might underflow because the duration is negative (at which point our
     // unsigned timezone will underflow) or because the duration is not
     // representable in that timezone. Handle both by setting to 1970 in that
@@ -289,7 +343,7 @@ std::string toISO8061ExtendedStr(
     {
         BMCWEB_LOG_WARNING("Underflow from value {}",
                            duration.time_since_epoch().count());
-        zonedTime = std::chrono::zoned_time<SubType>(tz, tzEpochDays);
+        zonedTime = Zoned(tz, tzEpochDays);
     }
     else
     {
@@ -305,11 +359,29 @@ std::string toISO8061ExtendedStr(
         {
             BMCWEB_LOG_WARNING("Overflow from value {}",
                                duration.time_since_epoch().count());
-            zonedTime = std::chrono::zoned_time<SubType>(tz, maxDuration);
+            zonedTime = Zoned(tz, maxDuration);
         }
     }
 
     return std::format("{:%Y-%m-%dT%H:%M:%S%Ez}", zonedTime);
+}
+
+template <typename IntType, typename Period>
+std::string toISO8061ExtendedStr(
+    const std::chrono::duration<IntType, Period> dur, std::string_view tzName)
+{
+    static constexpr UtcZone utc;
+    if (tzName.empty() && systemZoneIsUtc())
+    {
+        return toISO8061ExtendedStrIn(dur, &utc);
+    }
+    const std::chrono::time_zone* tz = getTimeZone(tzName);
+    if (tz == nullptr)
+    {
+        BMCWEB_LOG_ERROR("Cannot find time zone: {}", tzName);
+        return "";
+    }
+    return toISO8061ExtendedStrIn(dur, tz);
 }
 
 } // namespace details
@@ -357,6 +429,25 @@ std::string getDateTimeStdtime(std::chrono::system_clock::time_point timePoint,
     return details::toISO8061ExtendedStr(secondsDuration, timezoneName);
 }
 
+template <typename ZonePtr>
+std::pair<std::string, std::string> dateTimeOffsetNowIn(ZonePtr tz)
+{
+    using std::chrono::floor;
+    using std::chrono::seconds;
+    using std::chrono::system_clock;
+    using std::chrono::time_point;
+    system_clock::time_point now = system_clock::now();
+
+    // Round down to the nearest second
+    time_point<system_clock, seconds> nowSeconds = floor<seconds>(now);
+
+    std::chrono::zoned_time<seconds, ZonePtr> zt{tz, nowSeconds};
+    std::string datetime = std::format("{:%Y-%m-%dT%H:%M:%S%Ez}", zt);
+    std::string timeOffset = std::format("{:%Ez}", zt);
+
+    return {std::move(datetime), std::move(timeOffset)};
+}
+
 /**
  * Returns the current Date, Time & the local Time Offset
  * information in a pair
@@ -368,25 +459,17 @@ std::string getDateTimeStdtime(std::chrono::system_clock::time_point timePoint,
  */
 std::pair<std::string, std::string> getDateTimeOffsetNow()
 {
+    if (details::systemZoneIsUtc())
+    {
+        static constexpr details::UtcZone utc;
+        return dateTimeOffsetNowIn(&utc);
+    }
     const std::chrono::time_zone* tz = details::getTimeZone();
     if (tz == nullptr)
     {
         return {"", ""};
     }
-    using std::chrono::floor;
-    using std::chrono::seconds;
-    using std::chrono::system_clock;
-    using std::chrono::time_point;
-    system_clock::time_point now = system_clock::now();
-
-    // Round down to the nearest second
-    time_point<system_clock, seconds> nowSeconds = floor<seconds>(now);
-
-    std::chrono::zoned_time zt{tz, nowSeconds};
-    std::string datetime = std::format("{:%Y-%m-%dT%H:%M:%S%Ez}", zt);
-    std::string timeOffset = std::format("{:%Ez}", zt);
-
-    return {std::move(datetime), std::move(timeOffset)};
+    return dateTimeOffsetNowIn(tz);
 }
 
 using usSinceEpoch = std::chrono::duration<int64_t, std::micro>;
