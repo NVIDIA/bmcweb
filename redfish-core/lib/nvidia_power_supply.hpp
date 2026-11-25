@@ -20,6 +20,8 @@
 #include "error_messages.hpp"
 #include "http_request.hpp"
 #include "utils/chassis_utils.hpp"
+#include "utils/nvidia_lpu_power_supply_utils.hpp"
+#include "utils/nvidia_power_subsystem_utils.hpp"
 #include "utils/nvidia_power_supply_utils.hpp"
 
 #include <memory>
@@ -35,6 +37,22 @@ inline void handlePowerSupplyMetricsGet(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
+        return;
+    }
+
+    if (redfish::nvidia_lpu_power_supply_utils::isLpuModuleChassis(chassisId))
+    {
+        redfish::chassis_utils::getValidChassisPath(
+            asyncResp, chassisId,
+            std::bind_front(redfish::nvidia_lpu_power_supply_utils::
+                                doLpuPowerSupplyMetricsGet,
+                            asyncResp, chassisId, powerSupplyId));
         return;
     }
 

@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 #pragma once
+#include "bmcweb_config.h"
+
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
@@ -130,6 +132,37 @@ inline void handleNvidiaPowerSupplySensorProperties(
                         {"Reading", *attributeValue},
                         {"DataSourceUri", sensorURI},
                     };
+                }
+                else if (BMCWEB_LPU_POWER_RESET && sensorType == "current")
+                {
+                    nlohmann::json reading = {{"Reading", *attributeValue},
+                                              {"DataSourceUri", sensorURI}};
+                    nlohmann::json& railCurrent =
+                        asyncResp->res.jsonValue["RailCurrentAmps"];
+                    if (!railCurrent.is_array())
+                    {
+                        railCurrent = nlohmann::json::array();
+                    }
+                    railCurrent.push_back(std::move(reading));
+                }
+                else if (BMCWEB_LPU_POWER_RESET && sensorType == "voltage")
+                {
+                    nlohmann::json reading = {{"Reading", *attributeValue},
+                                              {"DataSourceUri", sensorURI}};
+                    if (sensorName.find("Input") != std::string::npos)
+                    {
+                        asyncResp->res.jsonValue["InputVoltage"] = reading;
+                    }
+                    else
+                    {
+                        nlohmann::json& railVoltage =
+                            asyncResp->res.jsonValue["RailVoltage"];
+                        if (!railVoltage.is_array())
+                        {
+                            railVoltage = nlohmann::json::array();
+                        }
+                        railVoltage.push_back(std::move(reading));
+                    }
                 }
             }
         }

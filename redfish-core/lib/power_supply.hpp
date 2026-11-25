@@ -16,6 +16,7 @@
 #include "utils/chassis_utils.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
+#include "utils/nvidia_power_subsystem_utils.hpp"
 #include "utils/nvidia_power_supply_utils.hpp"
 #include "utils/nvidia_time_utils.hpp"
 #include "utils/time_utils.hpp"
@@ -113,6 +114,12 @@ inline void handlePowerSupplyCollectionHead(
     {
         return;
     }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
+        return;
+    }
 
     redfish::chassis_utils::getValidChassisPath(
         asyncResp, chassisId,
@@ -138,6 +145,12 @@ inline void handlePowerSupplyCollectionGet(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
         return;
     }
 
@@ -574,6 +587,12 @@ inline void handlePowerSupplyHead(
     {
         return;
     }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
+        return;
+    }
 
     // Get the correct Path and Service that match the input parameters
     getValidPowerSupplyPath(
@@ -602,6 +621,12 @@ inline void handlePowerSupplyGet(
     {
         return;
     }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
+        return;
+    }
     getValidPowerSupplyPath(
         asyncResp, chassisId, powerSupplyId,
         std::bind_front(doPowerSupplyGet, asyncResp, chassisId, powerSupplyId));
@@ -623,6 +648,12 @@ inline void handlePowerSupplyPatch(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
         return;
     }
 

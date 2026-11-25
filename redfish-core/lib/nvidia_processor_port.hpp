@@ -778,6 +778,53 @@ inline void requestRoutesProcessorPort(App& app)
         });
 }
 
+inline bool handleLpuPortMetricProperty(
+    crow::Response& response, std::string_view propertyName,
+    const dbus::utility::DbusVariantType& propertyValue)
+{
+    const auto* value = std::get_if<std::vector<uint8_t>>(&propertyValue);
+    if (value == nullptr)
+    {
+        BMCWEB_LOG_ERROR("Invalid data type returned for {}", propertyName);
+        messages::internalError(response);
+        return false;
+    }
+
+    constexpr std::size_t expectedLaneCount = 4;
+    if (value->size() != expectedLaneCount)
+    {
+        BMCWEB_LOG_ERROR("Invalid lane count {} returned for {} (expected {})",
+                         value->size(), propertyName, expectedLaneCount);
+        messages::internalError(response);
+        return false;
+    }
+
+    nlohmann::json& nvidiaMetrics = response.jsonValue["Oem"]["Nvidia"];
+    nvidiaMetrics["@odata.type"] =
+        "#NvidiaPortMetrics.v1_8_0.NvidiaLPUPortMetrics";
+
+    if (propertyName == "FecErrorsPerLane")
+    {
+        nvidiaMetrics["FecErrorsPerLane"] = *value;
+        return true;
+    }
+
+    if (propertyName == "LinkLockedPerLane")
+    {
+        nlohmann::json linkLockedPerLane = nlohmann::json::array();
+        for (uint8_t laneLocked : *value)
+        {
+            linkLockedPerLane.push_back(laneLocked != 0);
+        }
+        nvidiaMetrics["LinkLockedPerLane"] = std::move(linkLockedPerLane);
+        return true;
+    }
+
+    BMCWEB_LOG_ERROR("Unsupported LPU port metric property {}", propertyName);
+    messages::internalError(response);
+    return false;
+}
+
 inline void getProcessorPortMetricsData(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& service, const std::string& path)
@@ -1360,6 +1407,16 @@ inline void getProcessorPortMetricsData(
                             asyncResp->res
                                 .jsonValue["Oem"]["Nvidia"]["RXErrorsPerLane"] =
                                 *value;
+                        }
+                    }
+                    else if (property.first == "FecErrorsPerLane" ||
+                             property.first == "LinkLockedPerLane")
+                    {
+                        if (!handleLpuPortMetricProperty(asyncResp->res,
+                                                         property.first,
+                                                         property.second))
+                        {
+                            return;
                         }
                     }
                 }

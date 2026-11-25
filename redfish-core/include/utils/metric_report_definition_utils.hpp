@@ -16,8 +16,14 @@
  */
 #pragma once
 
+#include "logging.hpp"
 #include "shmem_utils.hpp"
 #include "utils/file_utils.hpp"
+
+#include <algorithm>
+#include <exception>
+#include <string>
+#include <vector>
 
 namespace redfish
 {
@@ -69,10 +75,44 @@ inline int mrdConfigRead(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                     asyncResp->res.jsonValue["MetricProperties"] =
                         *jMsgMetricProperties;
                 }
+                auto jMsgWildcards = jStatus.find("Wildcards");
+                if (jMsgWildcards != jStatus.end() && jMsgWildcards->is_array())
+                {
+                    asyncResp->res.jsonValue["Wildcards"] = *jMsgWildcards;
+                }
             }
         }
     }
     return rc;
+}
+
+inline bool hasStaticMrdWildcards(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    auto wildcards = asyncResp->res.jsonValue.find("Wildcards");
+    return wildcards != asyncResp->res.jsonValue.end() && wildcards->is_array();
+}
+
+// Static Wildcards skip the TAL lookup that rejects unknown ids, so check the
+// id against the MRD namespaces that the collection lists.
+inline bool isListedMrdId([[maybe_unused]] const std::string& id)
+{
+#ifdef NVIDIA_HAVE_TAL
+    try
+    {
+        const std::vector<std::string> ids =
+            tal::TelemetryAggregator::getMrdNamespaces();
+        return std::ranges::find(ids, id) != ids.end();
+    }
+    catch (const std::exception& e)
+    {
+        BMCWEB_LOG_ERROR("Exception while listing MRD namespaces: {}",
+                         e.what());
+        return false;
+    }
+#else
+    return false;
+#endif
 }
 
 inline std::string metricId(const std::string& input,
@@ -110,6 +150,16 @@ inline void validateAndGetMetricReportDefinition(
             messages::resourceNotFound(
                 asyncResp->res,
                 "MetricReportDefinition Config File Not Present", id);
+            return;
+        }
+        if (hasStaticMrdWildcards(asyncResp))
+        {
+            if (!isListedMrdId(id))
+            {
+                asyncResp->res.jsonValue.clear();
+                messages::resourceNotFound(asyncResp->res,
+                                           "MetricReportDefinition", id);
+            }
             return;
         }
         redfish::shmem::getShmemMetricsDefinitionWildCard(asyncResp, id,

@@ -10,6 +10,7 @@
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
 #include "utils/chassis_utils.hpp"
+#include "utils/nvidia_power_subsystem_utils.hpp"
 
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/verb.hpp>
@@ -60,6 +61,12 @@ inline void handlePowerSubsystemCollectionHead(
     {
         return;
     }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
+        return;
+    }
 
     auto respHandler = [asyncResp, chassisId](
                            const std::optional<std::string>& validChassisPath) {
@@ -83,6 +90,12 @@ inline void handlePowerSubsystemCollectionGet(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+    if (nvidia_power_subsystem_utils::hidePowerSubsystem(chassisId))
+    {
+        messages::resourceNotFound(asyncResp->res, "PowerSubsystem",
+                                   "PowerSubsystem");
         return;
     }
 

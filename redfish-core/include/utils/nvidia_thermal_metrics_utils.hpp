@@ -1,4 +1,6 @@
 #pragma once
+#include "bmcweb_config.h"
+
 #include "app.hpp"
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
@@ -13,6 +15,7 @@
 #include "utils/chassis_utils.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
+#include "utils/nvidia_lpu_thermal_metrics_utils.hpp"
 #include "utils/nvidia_time_utils.hpp"
 #include "utils/sensor_utils.hpp"
 #include "utils/time_utils.hpp"
@@ -80,6 +83,14 @@ inline void processSensorsValue(
         {
             BMCWEB_LOG_DEBUG("Skip non thermal sensor type:{}", sensorType);
             continue;
+        }
+        if constexpr (BMCWEB_LPU_POWER_RESET)
+        {
+            if (!nvidia_lpu_thermal_metrics_utils::shouldIncludeSensor(
+                    chassisId, metricsType, sensorName))
+            {
+                continue;
+            }
         }
 
         // Process sensor reading
@@ -155,9 +166,37 @@ inline void processSensorsValue(
 
                     if (physicalContext != nullptr)
                     {
-                        objectJson["PhysicalContext"] =
+                        const char* mappedPhysicalContext =
                             redfish::dbus_utils::toPhysicalContext(
                                 *physicalContext);
+                        if constexpr (BMCWEB_LPU_POWER_RESET)
+                        {
+                            if (*mappedPhysicalContext != '\0' ||
+                                !nvidia_lpu_thermal_metrics_utils::
+                                    isLpuModuleChassis(chassisId))
+                            {
+                                objectJson["PhysicalContext"] =
+                                    mappedPhysicalContext;
+                            }
+                        }
+                        else
+                        {
+                            objectJson["PhysicalContext"] =
+                                mappedPhysicalContext;
+                        }
+                    }
+                    if constexpr (BMCWEB_LPU_POWER_RESET)
+                    {
+                        if (!objectJson.contains("PhysicalContext"))
+                        {
+                            if (const auto context =
+                                    nvidia_lpu_thermal_metrics_utils::
+                                        getPhysicalContext(chassisId,
+                                                           sensorName))
+                            {
+                                objectJson["PhysicalContext"] = *context;
+                            }
+                        }
                     }
                     resArray.push_back(objectJson);
                     asyncResp->res
@@ -285,16 +324,28 @@ inline void getChassisHandler(
     }
     // Add parent chassis to the list
     chassisPaths.emplace_back(chassisPath);
-    // Add underneath chassis paths
-    for (const std::string& path : chassisLinks)
+    bool includeChildChassis = true;
+    if constexpr (BMCWEB_LPU_POWER_RESET)
     {
-        auto it =
-            std::find(allChassisPaths.begin(), allChassisPaths.end(), path);
-        if (it == allChassisPaths.end())
+        sdbusplus::message::object_path requestedPath(chassisPath);
+        const std::string requestedChassisId = requestedPath.filename();
+        includeChildChassis =
+            nvidia_lpu_thermal_metrics_utils::shouldIncludeChildChassis(
+                requestedChassisId, metricsType);
+    }
+    if (includeChildChassis)
+    {
+        // Add underneath chassis paths
+        for (const std::string& path : chassisLinks)
         {
-            continue;
+            auto it =
+                std::find(allChassisPaths.begin(), allChassisPaths.end(), path);
+            if (it == allChassisPaths.end())
+            {
+                continue;
+            }
+            chassisPaths.emplace_back(path);
         }
-        chassisPaths.emplace_back(path);
     }
     // Sort the chassis for sensors paths
     std::ranges::sort(chassisPaths, AlphanumLess<std::string>());

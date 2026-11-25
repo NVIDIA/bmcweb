@@ -472,9 +472,17 @@ inline void objectPropertiesToJson(
             // including power sensors.
             sensorJson["Id"] = std::move(subNodeEscaped);
 
-            std::string sensorNameEs(sensorName);
-            std::replace(sensorNameEs.begin(), sensorNameEs.end(), '_', ' ');
-            sensorJson["Name"] = std::move(sensorNameEs);
+            if (sensorName.starts_with("HGX_LPU_SMA_"))
+            {
+                sensorJson["Name"] = std::string(sensorName);
+            }
+            else
+            {
+                std::string sensorNameEs(sensorName);
+                std::replace(sensorNameEs.begin(), sensorNameEs.end(), '_',
+                             ' ');
+                sensorJson["Name"] = std::move(sensorNameEs);
+            }
         }
         else if (sensorType != "power")
         {

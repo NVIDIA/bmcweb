@@ -925,6 +925,18 @@ option(
     description: 'disabled feature specific to host aux power.',
 )
 option(
+    'lpu-power-reset',
+    type: 'feature',
+    value: 'disabled',
+    description: 'Enables LP30-only Redfish behavior, including LPU reset and module ThermalMetrics alignment. Enabled explicitly by the LP30 vHMC recipe.',
+)
+option(
+    'hide-baseboard-power-subsystem',
+    type: 'feature',
+    value: 'disabled',
+    description: 'Hide PowerSubsystem on the platform baseboard chassis whose Redfish mockup does not model it. Enabled explicitly by the LP30 vHMC recipe.',
+)
+option(
     'redfish-cables',
     type: 'feature',
     value: 'disabled',
