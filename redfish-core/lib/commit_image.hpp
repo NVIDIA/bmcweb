@@ -35,6 +35,7 @@
 #include <sdbusplus/message.hpp>
 
 #include <array>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -566,6 +567,11 @@ struct CollectionState
 
     size_t pendingOps = 0;
 
+    // Set when a D-Bus lookup failed and the error response has already been
+    // filled in. The callback is then not run: it would start image copies
+    // for a partial set of software while the client gets an error.
+    bool failed = false;
+
     /**
      * @brief Checks if all operations are complete and invokes the callback
      *
@@ -573,12 +579,179 @@ struct CollectionState
      */
     void checkComplete() const
     {
-        if (pendingOps == 0)
+        if (pendingOps == 0 && !failed)
         {
             callback(chassisMap);
         }
     }
 };
+
+static constexpr std::string_view slotInterface =
+    "xyz.openbmc_project.Software.Slot";
+
+constexpr std::string_view eRoTOwnFirmwareType =
+    "xyz.openbmc_project.Software.Slot.FirmwareType.EC";
+
+/**
+ * @brief Tells if a slot type is the firmware of an ERoT itself
+ *
+ * nsmd publishes xyz.openbmc_project.Software.Slot.Type as FirmwareType.EC
+ * for the firmware of the ERoT itself and as FirmwareType.AP for the
+ * firmware it protects. The ERoT's own firmware does not support commit
+ * image, so such software is not a commit image target.
+ *
+ * @param slotType Value of the Software.Slot Type property
+ *
+ * @return true for the ERoT's own firmware
+ */
+inline bool isERoTOwnFirmwareSlotType(std::string_view slotType)
+{
+    return slotType == eRoTOwnFirmwareType;
+}
+
+/**
+ * @brief Adds a software object to the chassis that image copies it
+ *
+ * Releases the pending operation of the slot lookup and completes the
+ * collection when it was the last one.
+ *
+ * @param state Shared state containing the collection context and results
+ * @param chassisName Name of the chassis implementing com.nvidia.ImageCopy
+ * @param softwarePath D-Bus path to the software object
+ * @param assocEndpoint D-Bus path to the associated chassis endpoint
+ *
+ * @return void
+ */
+inline void addSoftwareToChassis(const std::shared_ptr<CollectionState>& state,
+                                 const std::string& chassisName,
+                                 const std::string& softwarePath,
+                                 const std::string& assocEndpoint)
+{
+    ChassisInfo& info = state->chassisMap[chassisName];
+    info.softwarePaths.push_back(softwarePath);
+    info.dbusPath = assocEndpoint;
+    BMCWEB_LOG_DEBUG(
+        "Added mapping - Chassis: {} (path: {}) -> Software: {} (has com.nvidia.ImageCopy and an ActiveSlot)",
+        chassisName, assocEndpoint, softwarePath);
+
+    state->pendingOps--;
+    state->checkComplete();
+}
+
+/**
+ * @brief Handles the result of reading the Type of the active slot
+ *
+ * Adds the software object to its chassis unless its active slot holds the
+ * ERoT's own firmware, which does not support commit image. A Type that
+ * cannot be read is not a reason to drop the software: it is kept, as before
+ * this check existed.
+ *
+ * @param state Shared state containing the collection context and results
+ * @param chassisName Name of the chassis implementing com.nvidia.ImageCopy
+ * @param softwarePath D-Bus path to the software object
+ * @param assocEndpoint D-Bus path to the associated chassis endpoint
+ * @param ec Error code from the D-Bus getProperty call
+ * @param slotType Value of the Software.Slot Type property
+ *
+ * @return void
+ */
+inline void handleSlotTypeCheck(
+    const std::shared_ptr<CollectionState>& state,
+    const std::string& chassisName, const std::string& softwarePath,
+    const std::string& assocEndpoint, const boost::system::error_code& ec,
+    const std::string& slotType)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_DEBUG("Cannot read the slot type of {}: {}", softwarePath,
+                         ec.message());
+    }
+    else if (isERoTOwnFirmwareSlotType(slotType))
+    {
+        BMCWEB_LOG_DEBUG(
+            "Skipping software {} of chassis {}: ERoT's own firmware does not support commit image",
+            softwarePath, chassisName);
+        state->pendingOps--;
+        state->checkComplete();
+        return;
+    }
+
+    addSoftwareToChassis(state, chassisName, softwarePath, assocEndpoint);
+}
+
+/**
+ * @brief Handles the result of the ActiveSlot association lookup
+ *
+ * Only software with an active slot is a candidate, the only kind of
+ * software NSM can image copy. A missing association (EBADR) means no slot;
+ * any other D-Bus error is reported as an internal error. For a candidate
+ * the slot's service is resolved through the ObjectMapper and its type is
+ * read next, to leave out the ERoT's own firmware, see handleSlotTypeCheck.
+ *
+ * @param state Shared state containing the collection context and results
+ * @param chassisName Name of the chassis implementing com.nvidia.ImageCopy
+ * @param softwarePath D-Bus path to the software object
+ * @param assocEndpoint D-Bus path to the associated chassis endpoint
+ * @param ec Error code from the D-Bus getAssociationEndPoints call
+ * @param slotEndpoints Slot objects associated as ActiveSlot
+ *
+ * @return void
+ */
+inline void handleActiveSlotCheck(
+    const std::shared_ptr<CollectionState>& state,
+    const std::string& chassisName, const std::string& softwarePath,
+    const std::string& assocEndpoint, const boost::system::error_code& ec,
+    const dbus::utility::MapperEndPoints& slotEndpoints)
+{
+    state->pendingOps--;
+
+    if (ec && ec.value() != EBADR)
+    {
+        BMCWEB_LOG_ERROR("D-Bus call failed to get ActiveSlot of {}: {}",
+                         softwarePath, ec.message());
+        messages::internalError(state->asyncResp->res);
+        state->failed = true;
+        state->checkComplete();
+        return;
+    }
+
+    if (ec || slotEndpoints.empty())
+    {
+        BMCWEB_LOG_DEBUG(
+            "Skipping software {} of chassis {}: no ActiveSlot association",
+            softwarePath, chassisName);
+        state->checkComplete();
+        return;
+    }
+
+    const std::string& slotPath = slotEndpoints.front();
+    state->pendingOps++;
+    dbus::utility::getDbusObject(
+        slotPath, std::array<std::string_view, 1>{slotInterface},
+        [state, chassisName, softwarePath, assocEndpoint,
+         slotPath](const boost::system::error_code& objEc,
+                   const dbus::utility::MapperGetObject& slotObject) {
+            if (objEc || slotObject.empty())
+            {
+                // Same as an unreadable Type: keep the software
+                BMCWEB_LOG_DEBUG("Cannot find the service of slot {}: {}",
+                                 slotPath, objEc.message());
+                addSoftwareToChassis(state, chassisName, softwarePath,
+                                     assocEndpoint);
+                return;
+            }
+            // The pending op taken above is released by handleSlotTypeCheck
+            dbus::utility::getProperty<std::string>(
+                slotObject.begin()->first, slotPath, std::string(slotInterface),
+                "Type",
+                [state, chassisName, softwarePath,
+                 assocEndpoint](const boost::system::error_code& typeEc,
+                                const std::string& slotType) {
+                    handleSlotTypeCheck(state, chassisName, softwarePath,
+                                        assocEndpoint, typeEc, slotType);
+                });
+        });
+}
 
 /**
  * @brief Handles the result of checking if a chassis has ImageCopy interface
@@ -632,11 +805,19 @@ inline void handleImageCopyInterfaceCheck(
 
     if (hasImageCopyInterface)
     {
-        state->chassisMap[chassisName].softwarePaths.push_back(softwarePath);
-        state->chassisMap[chassisName].dbusPath = assocEndpoint;
-        BMCWEB_LOG_DEBUG(
-            "Added mapping - Chassis: {} (path: {}) -> Software: {} (has com.nvidia.ImageCopy)",
-            chassisName, assocEndpoint, softwarePath);
+        // Only a software object that is the active slot of a RoT can be
+        // copied. Others sharing the chassis (for example GPU InfoROM) have
+        // no slot, and one of them in the request makes NSM reject the copy
+        // of every software object in it.
+        state->pendingOps++;
+        dbus::utility::getAssociationEndPoints(
+            softwarePath + "/ActiveSlot",
+            [state, chassisName, softwarePath, assocEndpoint](
+                const boost::system::error_code& ec,
+                const dbus::utility::MapperEndPoints& slotEndpoints) {
+                handleActiveSlotCheck(state, chassisName, softwarePath,
+                                      assocEndpoint, ec, slotEndpoints);
+            });
     }
 
     state->checkComplete();
@@ -970,7 +1151,10 @@ inline void handleSoftwareSubtree(
  *    b. Find chassis paths in the inventory
  *    c. Query associated_chassis endpoints
  *    d. Check if chassis implements com.nvidia.ImageCopy interface
- *    e. Add mapping if interface is present
+ *    e. Check that the software has an ActiveSlot and that the type of that
+ *       slot is not the ERoT's own firmware (which does not support commit
+ *       image)
+ *    f. Add mapping if all checks pass
  *
  * @param asyncResp Shared async response object for HTTP error reporting
  * @param callback Function called with the final map of chassis names to

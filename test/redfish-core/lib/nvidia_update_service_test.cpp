@@ -4,10 +4,13 @@
 
 #include "async_resp.hpp"
 #include "commit_image.hpp"
+#include "dbus_utility.hpp"
 #include "nvidia_update_service.hpp"
 
+#include <asm-generic/errno.h>
 #include <unistd.h>
 
+#include <boost/beast/http/status.hpp>
 #include <boost/system/errc.hpp>
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
@@ -223,6 +226,145 @@ TEST(CommitImageAdvertise, MapperErrorHidesAction)
         {"/xyz/openbmc_project/inventory/system/chassis/a"});
 
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("Actions"));
+}
+
+class ActiveSlotCheckTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        asyncResp = std::make_shared<bmcweb::AsyncResp>();
+        state = std::make_shared<CollectionState>();
+        state->asyncResp = asyncResp;
+        state->callback = [this](const std::map<std::string, ChassisInfo>& m) {
+            ++callbackCount;
+            collected = m;
+        };
+        // one lookup is outstanding, as in the real discovery
+        state->pendingOps = 1;
+    }
+
+    void check(const boost::system::error_code& ec,
+               const dbus::utility::MapperEndPoints& slots)
+    {
+        handleActiveSlotCheck(state, "HGX_IRoT_GPU_0",
+                              "/xyz/openbmc_project/software/HGX_FW_GPU_0",
+                              "/xyz/openbmc_project/inventory/system/chassis/"
+                              "HGX_IRoT_GPU_0",
+                              ec, slots);
+    }
+
+    void checkType(const boost::system::error_code& ec,
+                   const std::string& slotType)
+    {
+        handleSlotTypeCheck(state, "HGX_IRoT_GPU_0",
+                            "/xyz/openbmc_project/software/HGX_FW_GPU_0",
+                            "/xyz/openbmc_project/inventory/system/chassis/"
+                            "HGX_IRoT_GPU_0",
+                            ec, slotType);
+    }
+
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp;
+    std::shared_ptr<CollectionState> state;
+    std::map<std::string, ChassisInfo> collected;
+    int callbackCount = 0;
+};
+
+TEST(ERoTOwnFirmwareSlotType, OnlyFullEcTypeIsTheERoTItself)
+{
+    EXPECT_TRUE(isERoTOwnFirmwareSlotType(
+        "xyz.openbmc_project.Software.Slot.FirmwareType.EC"));
+    EXPECT_FALSE(isERoTOwnFirmwareSlotType(
+        "xyz.openbmc_project.Software.Slot.FirmwareType.AP"));
+    EXPECT_FALSE(isERoTOwnFirmwareSlotType(""));
+    // Only the full type string matches
+    EXPECT_FALSE(isERoTOwnFirmwareSlotType("EC"));
+    EXPECT_FALSE(isERoTOwnFirmwareSlotType(".EC"));
+    EXPECT_FALSE(isERoTOwnFirmwareSlotType(
+        "xyz.openbmc_project.Software.Slot.FirmwareType.NotEC"));
+}
+
+TEST_F(ActiveSlotCheckTest, ProtectedFirmwareIsKept)
+{
+    checkType({}, "xyz.openbmc_project.Software.Slot.FirmwareType.AP");
+
+    EXPECT_EQ(callbackCount, 1);
+    ASSERT_EQ(collected.size(), 1U);
+    auto it = collected.find("HGX_IRoT_GPU_0");
+    ASSERT_NE(it, collected.end());
+    ASSERT_EQ(it->second.softwarePaths.size(), 1U);
+    EXPECT_EQ(it->second.softwarePaths[0],
+              "/xyz/openbmc_project/software/HGX_FW_GPU_0");
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+}
+
+TEST_F(ActiveSlotCheckTest, FirmwareOfTheRoTItselfIsSkipped)
+{
+    checkType({}, "xyz.openbmc_project.Software.Slot.FirmwareType.EC");
+
+    EXPECT_EQ(callbackCount, 1);
+    EXPECT_TRUE(collected.empty());
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+}
+
+TEST_F(ActiveSlotCheckTest, UnreadableSlotTypeKeepsTheSoftware)
+{
+    checkType(
+        boost::system::errc::make_error_code(boost::system::errc::io_error),
+        "");
+
+    EXPECT_EQ(callbackCount, 1);
+    ASSERT_EQ(collected.size(), 1U);
+    auto it = collected.find("HGX_IRoT_GPU_0");
+    ASSERT_NE(it, collected.end());
+    EXPECT_EQ(it->second.softwarePaths.size(), 1U);
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+}
+
+TEST_F(ActiveSlotCheckTest, SoftwareWithoutActiveSlotIsSkipped)
+{
+    check({}, {});
+
+    EXPECT_EQ(callbackCount, 1);
+    EXPECT_TRUE(collected.empty());
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+}
+
+TEST_F(ActiveSlotCheckTest, MissingAssociationIsSkipped)
+{
+    // sd-bus maps a missing D-Bus object to EBADR
+    check(boost::system::error_code(EBADR, boost::system::generic_category()),
+          {});
+
+    EXPECT_EQ(callbackCount, 1);
+    EXPECT_TRUE(collected.empty());
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+}
+
+TEST_F(ActiveSlotCheckTest, DbusErrorFailsRequestWithoutPartialResult)
+{
+    check(boost::system::errc::make_error_code(boost::system::errc::io_error),
+          {});
+
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
+    // the callback would start image copies for a partial set of software
+    EXPECT_EQ(callbackCount, 0);
+}
+
+TEST_F(ActiveSlotCheckTest, FailureIsKeptWhenOtherLookupsFinishLater)
+{
+    state->pendingOps = 2;
+
+    check(boost::system::errc::make_error_code(boost::system::errc::io_error),
+          {});
+    EXPECT_EQ(callbackCount, 0);
+
+    // the second lookup completes after the failure
+    checkType({}, "xyz.openbmc_project.Software.Slot.FirmwareType.AP");
+    EXPECT_EQ(callbackCount, 0);
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
 }
 
 } // namespace
