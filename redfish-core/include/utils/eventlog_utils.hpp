@@ -721,19 +721,10 @@ inline LogEntryText logEntryToText(const nlohmann::json& entry)
 }
 
 // Byte for byte what completeResponseFields() makes of the tree
-inline std::string logEntryCollectionToText(
-    nlohmann::json::object_t&& collection, std::vector<LogEntryText>& members)
+inline std::string collectionToText(nlohmann::json::object_t&& collection,
+                                    std::vector<LogEntryText>& members)
 {
-    std::ranges::sort(members,
-                      [](const LogEntryText& a, const LogEntryText& b) {
-                          if (!a.id || !b.id)
-                          {
-                              return !a.id && b.id;
-                          }
-                          return alphanumComp(*a.id, *b.id) < 0;
-                      });
     constexpr std::string_view placeholder = "\"@@Members@@\"";
-    collection["Members@odata.count"] = members.size();
     collection["Members"] = std::string("@@Members@@");
     std::string frame =
         nlohmann::json(std::move(collection))
@@ -774,6 +765,21 @@ inline std::string logEntryCollectionToText(
     }
     body.append(frame, at + placeholder.size());
     return body;
+}
+
+inline std::string logEntryCollectionToText(
+    nlohmann::json::object_t&& collection, std::vector<LogEntryText>& members)
+{
+    std::ranges::sort(members,
+                      [](const LogEntryText& a, const LogEntryText& b) {
+                          if (!a.id || !b.id)
+                          {
+                              return !a.id && b.id;
+                          }
+                          return alphanumComp(*a.id, *b.id) < 0;
+                      });
+    collection["Members@odata.count"] = members.size();
+    return collectionToText(std::move(collection), members);
 }
 
 inline void afterLogEntriesGetManagedObjectsAsText(

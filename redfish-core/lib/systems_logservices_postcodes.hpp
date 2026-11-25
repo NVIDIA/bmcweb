@@ -12,12 +12,14 @@
 #include "http_request.hpp"
 #include "http_utility.hpp"
 #include "logging.hpp"
+#include "parsing.hpp"
 #include "query.hpp"
 #include "registries.hpp"
 #include "registries/privilege_registry.hpp"
 #include "str_utility.hpp"
 #include "utility.hpp"
 #include "utils/etag_utils.hpp"
+#include "utils/eventlog_utils.hpp"
 #include "utils/hex_utils.hpp"
 #include "utils/nvidia_time_utils.hpp"
 #include "utils/query_param.hpp"
@@ -191,13 +193,61 @@ inline bool parsePostCode(std::string_view postCodeID, uint64_t& currentValue,
     return ptrValue == postCodeIndex.end() && ecValue == std::errc();
 }
 
+// PostCode entries kept as text while the boot cycles are read; jsonValue
+// holds the collection without its entries
+struct PostCodeText
+{
+    bool active = true;
+    std::vector<eventlog_utils::LogEntryText> members;
+};
+
+inline void postCodeTextToTree(crow::Response& res, PostCodeText* text)
+{
+    if (text == nullptr || !text->active)
+    {
+        return;
+    }
+    text->active = false;
+    nlohmann::json& members = res.jsonValue["Members"];
+    for (const eventlog_utils::LogEntryText& member : text->members)
+    {
+        std::optional<nlohmann::json> entry = parseStringAsJson(member.text);
+        if (entry)
+        {
+            members.push_back(std::move(*entry));
+        }
+    }
+    text->members.clear();
+}
+
+inline void writePostCodeText(crow::Response& res, PostCodeText* text)
+{
+    if (text == nullptr || !text->active)
+    {
+        return;
+    }
+    nlohmann::json::object_t* collection =
+        res.jsonValue.get_ptr<nlohmann::json::object_t*>();
+    if (collection == nullptr)
+    {
+        postCodeTextToTree(res, text);
+        return;
+    }
+    nlohmann::json::object_t frame = std::move(*collection);
+    res.jsonValue = nullptr;
+    text->active = false;
+    res.writeSerializedJson(
+        eventlog_utils::collectionToText(std::move(frame), text->members));
+}
+
 static bool fillPostCodeEntry(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const boost::container::flat_map<
         uint64_t, std::tuple<std::vector<uint8_t>, std::vector<uint8_t>>>&
         postcode,
     const uint16_t bootIndex, const uint64_t codeIndex = 0,
-    const uint64_t skip = 0, const uint64_t top = 0)
+    const uint64_t skip = 0, const uint64_t top = 0,
+    PostCodeText* text = nullptr)
 {
     // Get the Message from the MessageRegistry
     const registries::Message* message =
@@ -276,6 +326,7 @@ static bool fillPostCodeEntry(
             redfish::registries::fillMessageArgs(messageArgs, message->message);
         if (msg.empty())
         {
+            postCodeTextToTree(asyncResp->res, text);
             messages::internalError(asyncResp->res);
             return false;
         }
@@ -318,6 +369,12 @@ static bool fillPostCodeEntry(
             return true;
         }
 
+        if (text != nullptr && text->active)
+        {
+            text->members.emplace_back(eventlog_utils::logEntryToText(
+                nlohmann::json(std::move(bmcLogEntry))));
+            continue;
+        }
         nlohmann::json& logEntryArray = asyncResp->res.jsonValue["Members"];
         logEntryArray.emplace_back(std::move(bmcLogEntry));
     }
@@ -382,19 +439,21 @@ inline void getPostCodeForEntry(
 inline void getPostCodeForBoot(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const uint16_t bootIndex, const uint16_t bootCount,
-    const uint64_t entryCount, size_t skip, size_t top)
+    const uint64_t entryCount, size_t skip, size_t top,
+    const std::shared_ptr<PostCodeText>& text = nullptr)
 {
     dbus::utility::async_method_call(
         asyncResp,
         // ast-grep-ignore: long-lambda
-        [asyncResp, bootIndex, bootCount, entryCount, skip,
-         top](const boost::system::error_code& ec,
-              const boost::container::flat_map<
-                  uint64_t, std::tuple<std::vector<uint8_t>,
-                                       std::vector<uint8_t>>>& postcode) {
+        [asyncResp, bootIndex, bootCount, entryCount, skip, top,
+         text](const boost::system::error_code& ec,
+               const boost::container::flat_map<
+                   uint64_t, std::tuple<std::vector<uint8_t>,
+                                        std::vector<uint8_t>>>& postcode) {
             if (ec)
             {
                 BMCWEB_LOG_DEBUG("DBUS POST CODE PostCode response error");
+                postCodeTextToTree(asyncResp->res, text.get());
                 messages::internalError(asyncResp->res);
                 return;
             }
@@ -413,7 +472,7 @@ inline void getPostCodeForBoot(
                         entryCount;
 
                     fillPostCodeEntry(asyncResp, postcode, bootIndex, 0,
-                                      thisBootSkip, thisBootTop);
+                                      thisBootSkip, thisBootTop, text.get());
                 }
                 asyncResp->res.jsonValue["Members@odata.count"] = endCount;
             }
@@ -423,9 +482,10 @@ inline void getPostCodeForBoot(
             {
                 getPostCodeForBoot(asyncResp,
                                    static_cast<uint16_t>(bootIndex + 1),
-                                   bootCount, endCount, skip, top);
+                                   bootCount, endCount, skip, top, text);
+                return;
             }
-            else if (skip + top < endCount)
+            if (skip + top < endCount)
             {
                 asyncResp->res.jsonValue["Members@odata.nextLink"] =
                     std::format(
@@ -433,6 +493,7 @@ inline void getPostCodeForBoot(
                         BMCWEB_REDFISH_SYSTEM_URI_NAME) +
                     std::to_string(skip + top);
             }
+            writePostCodeText(asyncResp->res, text.get());
         },
         "xyz.openbmc_project.State.Boot.PostCode0",
         "/xyz/openbmc_project/State/Boot/PostCode0",
@@ -442,22 +503,23 @@ inline void getPostCodeForBoot(
 
 inline void getCurrentBootNumber(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, size_t skip,
-    size_t top)
+    size_t top, const std::shared_ptr<PostCodeText>& text = nullptr)
 {
     uint64_t entryCount = 0;
     dbus::utility::getProperty<uint16_t>(
         "xyz.openbmc_project.State.Boot.PostCode0",
         "/xyz/openbmc_project/State/Boot/PostCode0",
         "xyz.openbmc_project.State.Boot.PostCode", "CurrentBootCycleCount",
-        [asyncResp, entryCount, skip,
-         top](const boost::system::error_code& ec, const uint16_t bootCount) {
+        [asyncResp, entryCount, skip, top,
+         text](const boost::system::error_code& ec, const uint16_t bootCount) {
             if (ec)
             {
                 BMCWEB_LOG_DEBUG("DBUS response error {}", ec);
                 messages::internalError(asyncResp->res);
                 return;
             }
-            getPostCodeForBoot(asyncResp, 1, bootCount, entryCount, skip, top);
+            getPostCodeForBoot(asyncResp, 1, bootCount, entryCount, skip, top,
+                               text);
         });
 }
 
@@ -490,6 +552,11 @@ inline void handleSystemsLogServicesPostCodesEntriesGet(
                                    systemName);
         return;
     }
+    std::shared_ptr<PostCodeText> text;
+    if (eventlog_utils::canWriteJsonText(req, *asyncResp))
+    {
+        text = std::make_shared<PostCodeText>();
+    }
     asyncResp->res.jsonValue["@odata.type"] =
         "#LogEntryCollection.LogEntryCollection";
     asyncResp->res.jsonValue["@odata.id"] = boost::urls::format(
@@ -502,7 +569,7 @@ inline void handleSystemsLogServicesPostCodesEntriesGet(
     asyncResp->res.jsonValue["Members@odata.count"] = 0;
     size_t skip = delegatedQuery.skip.value_or(0);
     size_t top = delegatedQuery.top.value_or(query_param::Query::maxTop);
-    getCurrentBootNumber(asyncResp, skip, top);
+    getCurrentBootNumber(asyncResp, skip, top, text);
 }
 
 inline void handleSystemsLogServicesPostCodesEntriesEntryAdditionalDataGet(
