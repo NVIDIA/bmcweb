@@ -1301,6 +1301,12 @@ inline void getBootProperties(
 {
     BMCWEB_LOG_DEBUG("Get boot information.");
 
+    // NVIDIA code starts here
+    if constexpr (!nvidia_igx::bootOverrideSupported)
+    {
+        return;
+    }
+    // NVIDIA code ends here
     getBootOverrideSource(asyncResp, computerSystemIndex);
     getBootOverrideType(asyncResp, computerSystemIndex, isSettingsUrl);
     getBootOverrideEnable(asyncResp, computerSystemIndex);
@@ -2245,7 +2251,9 @@ inline void setBootModeOrSource(
  *
  * @param[in] aResp  - Shared pointer for completing asynchronous calls.
  *
- * @param[in] addSourcesList  - add to schema target allowable sources list.
+ * @param[in] addSourcesList  - add the allowable values of
+ *                              BootSourceOverrideTarget and
+ *                              BootSourceOverrideEnabled.
  *
  * @return None.
  */
@@ -2253,12 +2261,20 @@ inline void getUefiPropertySettingsHost(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
     bool addSourcesList = false)
 {
+    if constexpr (!nvidia_igx::bootOverrideSupported)
+    {
+        return;
+    }
     if (addSourcesList)
     {
         aResp->res
             .jsonValue["Boot"]
                       ["BootSourceOverrideTarget@Redfish.AllowableValues"] = {
             "None", "Pxe", "Hdd", "Cd", "Diags", "BiosSetup", "Usb"};
+        aResp->res
+            .jsonValue["Boot"]
+                      ["BootSourceOverrideEnabled@Redfish.AllowableValues"] = {
+            "Once", "Continuous", "Disabled"};
     }
 
     dbus::utility::getProperty<std::vector<std::string>>(
@@ -3821,6 +3837,13 @@ inline void handleComputerSystemSettingsPatch(
         return;
     }
 
+    if (!nvidia_igx::checkBootOverridePatch(
+            asyncResp->res, bootSource, bootType, bootEnable,
+            uefiTargetBootSourceOverride, bootNext, httpBootUri))
+    {
+        return;
+    }
+
     asyncResp->res.result(boost::beast::http::status::no_content);
 
     if (bootOrder)
@@ -4276,10 +4299,6 @@ inline void processComputerSystemGet(
         getUefiPropertySettingsHost(asyncResp, true);
         asyncResp->res.jsonValue["Boot"]["BootOrderPropertySelection"] =
             "BootOrder";
-        asyncResp->res
-            .jsonValue["Boot"]
-                      ["BootSourceOverrideEnabled@Redfish.AllowableValues"] = {
-            "Once", "Continuous", "Disabled"};
     }
     nvidia_pcie_utils::getPCIeDeviceList(asyncResp, "PCIeDevices");
     getHostWatchdogTimer(asyncResp);
@@ -4421,6 +4440,18 @@ inline void processComputerSystemPatch(
             return;
         }
     }
+
+    // NVIDIA code starts here
+    if (!nvidia_igx::checkBootOverridePatch(
+            asyncResp->res, patchParams.bootSource, patchParams.bootType,
+            patchParams.bootEnable, patchParams.uefiTargetBootSourceOverride,
+            patchParams.bootNext, patchParams.httpBootUri,
+            patchParams.bootSourceOverrideTargetAllowableValues,
+            patchParams.bootSourceOverrideEnabledAllowableValues))
+    {
+        return;
+    }
+    // NVIDIA code ends here
 
     if constexpr (BMCWEB_ENABLE_IST_MODE)
     {

@@ -90,6 +90,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/nvidia_cpu_ist_test.cpp',
     'redfish-core/lib/nvidia_eventlog_service_patch_test.cpp',
     'redfish-core/lib/nvidia_fabric_config_update_test.cpp',
+    'redfish-core/lib/nvidia_igx_boot_override_test.cpp',
     'redfish-core/lib/nvidia_igx_test.cpp',
     'redfish-core/lib/nvidia_leak_detector_test.cpp',
     'redfish-core/lib/nvidia_log_services_test.cpp',

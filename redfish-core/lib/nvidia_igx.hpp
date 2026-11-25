@@ -37,6 +37,7 @@
 #include <nlohmann/json.hpp>
 #include <sdbusplus/message.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -47,7 +48,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace redfish
 {
@@ -68,6 +71,62 @@ inline std::string_view dbusErrorName(sdbusplus::message_t& msg)
         return "";
     }
     return dbusError->name;
+}
+
+// ---------------------------------------------------------------------------
+// Boot source override — Boot of Systems/<id> and Systems/<id>/Settings
+// ---------------------------------------------------------------------------
+//
+// IGX UEFI does not support a boot source override from the BMC, so IGX does
+// not report BootSourceOverrideTarget, BootSourceOverrideMode,
+// BootSourceOverrideEnabled, their AllowableValues, or the
+// UefiTargetBootSourceOverride, BootNext and HttpBootUri values an override
+// uses, and refuses a PATCH of any of them rather than storing a value the
+// host never reads.
+
+constexpr bool bootOverrideSupported = !BMCWEB_NVIDIA_IGX_EROTLESS;
+
+// Returns false, with the error already in res, if the PATCH sets one. The
+// Settings PATCH does not read the AllowableValues.
+inline bool checkBootOverridePatch(
+    crow::Response& res, const std::optional<std::string>& bootSource,
+    const std::optional<std::string>& bootType,
+    const std::optional<std::string>& bootEnable,
+    const std::optional<std::string>& uefiTargetBootSourceOverride,
+    const std::optional<std::string>& bootNext,
+    const std::optional<std::string>& httpBootUri,
+    const std::optional<std::vector<std::string>>& targetAllowableValues =
+        std::nullopt,
+    const std::optional<std::vector<std::string>>& enabledAllowableValues =
+        std::nullopt)
+{
+    if constexpr (!bootOverrideSupported)
+    {
+        const std::array<std::pair<std::string_view, bool>, 8> properties{{
+            {"BootSourceOverrideTarget", bootSource.has_value()},
+            {"BootSourceOverrideMode", bootType.has_value()},
+            {"BootSourceOverrideEnabled", bootEnable.has_value()},
+            {"UefiTargetBootSourceOverride",
+             uefiTargetBootSourceOverride.has_value()},
+            {"BootNext", bootNext.has_value()},
+            {"HttpBootUri", httpBootUri.has_value()},
+            {"BootSourceOverrideTarget@Redfish.AllowableValues",
+             targetAllowableValues.has_value()},
+            {"BootSourceOverrideEnabled@Redfish.AllowableValues",
+             enabledAllowableValues.has_value()},
+        }};
+        bool accepted = true;
+        for (const auto& [property, isSet] : properties)
+        {
+            if (isSet)
+            {
+                messages::propertyUnknown(res, property);
+                accepted = false;
+            }
+        }
+        return accepted;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -812,8 +812,10 @@ option(
     type: 'feature',
     value: 'disabled',
     description: '''Enable IGX ERoTless platform support: downgrade known
-                    non-fatal firmware-update errors and expose the IGX
-                    serial-console mux and host-recovery OEM resources.''',
+                    non-fatal firmware-update errors, expose the IGX
+                    serial-console mux and host-recovery OEM resources, and
+                    omit the boot source override, which IGX UEFI does not
+                    support.''',
 )
 option(
     'nvidia-oem-common-properties',
