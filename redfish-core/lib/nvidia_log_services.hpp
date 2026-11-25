@@ -138,26 +138,21 @@ inline void generateMessageRegistry(
         }
     }
 
-    // Create the new JSON object with message registry format
-    nlohmann::json newLogEntry = {
-        {"@odata.id", odataId + id},
-        {"@odata.type", "#LogEntry." + odataTypeVer + ".LogEntry"},
-        {"Id", id},
-        {"Name", name},
-        {"EntryType", "Event"},
-        {"Severity", sev},
-        {"Created", timestamp},
-        {"Message", message},
-        {"MessageId", messageId},
-        {"Resolution", res},
-        {"Resolved", resolved}};
+    logEntry["@odata.id"] = odataId + id;
+    logEntry["@odata.type"] = "#LogEntry." + odataTypeVer + ".LogEntry";
+    logEntry["Id"] = id;
+    logEntry["Name"] = name;
+    logEntry["EntryType"] = "Event";
+    logEntry["Severity"] = std::move(sev);
+    logEntry["Created"] = timestamp;
+    logEntry["Message"] = std::move(message);
+    logEntry["MessageId"] = messageId;
+    logEntry["Resolution"] = std::move(res);
+    logEntry["Resolved"] = resolved;
     if (msg->numberOfArgs > 0)
     {
-        newLogEntry["MessageArgs"] = msgArgs;
+        logEntry["MessageArgs"] = msgArgs;
     }
-
-    // Update the existing logEntry with new fields, preserving existing ones
-    logEntry.update(newLogEntry);
 }
 
 } // namespace message_registries
