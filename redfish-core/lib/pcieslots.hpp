@@ -614,10 +614,10 @@ inline void updatePCIeSlots(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                 }
                 else if (propertyName == "Lanes")
                 {
-                    if (const auto* value =
+                    if (const auto* lanes64 =
                             std::get_if<uint64_t>(&property.second))
                     {
-                        dbusProperties.emplace(propertyName, *value);
+                        dbusProperties.emplace(propertyName, *lanes64);
                     }
                     else if (std::holds_alternative<uint32_t>(property.second))
                     {
