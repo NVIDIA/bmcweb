@@ -74,7 +74,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -96,14 +98,78 @@ static bool computeDigestInProgress = false;
 const std::string hashComputeInterface = "com.Nvidia.ComputeHash";
 constexpr auto retimerHashMaxTimeSec =
     180; // 2 mins for 2 attempts and 1 addional min as buffer
-// Only allow one update at a time
-// TODO hold the running update's task id here rather than a bool, so
-// FirmwareUpdateInProgress can name /redfish/v1/TaskService/Tasks/<id>
-// instead of the task collection.
+// Only allow one update at a time.  inline: one copy for every unit that
+// includes this header.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-static bool fwUpdateInProgress = false;
+inline bool fwUpdateInProgress = false;
+// Task of the update that holds the guard; empty until that task exists.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-static nlohmann::json::array_t preTaskMessages = {};
+inline std::optional<size_t> fwUpdateTaskIndex;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+inline nlohmann::json::array_t preTaskMessages = {};
+
+namespace nvidia
+{
+// URI that FirmwareUpdateInProgress names: the running update task, or the
+// task collection when that task does not exist yet or has ended.
+inline std::string firmwareUpdateTaskUri()
+{
+    constexpr std::string_view taskCollection = "/redfish/v1/TaskService/Tasks";
+    if (!fwUpdateTaskIndex)
+    {
+        return std::string(taskCollection);
+    }
+    const std::deque<std::shared_ptr<task::TaskData>>& tasks =
+        task::TaskRegistry::getInstance().getTasks();
+    auto running = std::ranges::find_if(
+        tasks, [](const std::shared_ptr<task::TaskData>& taskData) {
+            return taskData->index == *fwUpdateTaskIndex;
+        });
+    if (running == tasks.end() || (*running)->endTime.has_value())
+    {
+        return std::string(taskCollection);
+    }
+    return std::format("{}/{}", taskCollection, *fwUpdateTaskIndex);
+}
+
+// Task message for an Activation or Progress value of the wrong D-Bus type.
+inline nlohmann::json::object_t malformedUpdateStatusMessage(
+    std::string_view property)
+{
+    nlohmann::json::object_t message = messages::resourceErrorsDetected(
+        property, "unexpected D-Bus variant type");
+    message["MessageSeverity"] = "Critical";
+    message["Resolution"] =
+        "Retry the firmware update. If the malformed status recurs, collect "
+        "BMC diagnostics and the PLDM Update Agent logs before retrying.";
+    return message;
+}
+
+// A request claims the update guard.  Its task does not exist yet, so no
+// task owns the guard until createTask() records one.
+inline void claimFirmwareUpdateGuard()
+{
+    fwUpdateInProgress = true;
+    fwUpdateTaskIndex.reset();
+}
+
+// End an update task whose status update cannot be interpreted.  The task
+// monitor stops after this, so the task gets a terminal state here, and the
+// guard is released if this task holds it.
+inline void abortTaskOnMalformedUpdateStatus(
+    const std::shared_ptr<task::TaskData>& taskData, std::string_view property)
+{
+    taskData->messages.emplace_back(malformedUpdateStatusMessage(property));
+    taskData->messages.emplace_back(
+        messages::taskAborted(std::to_string(taskData->index)));
+    taskData->state = "Exception";
+    taskData->finishTask();
+    if (fwUpdateTaskIndex == taskData->index)
+    {
+        fwUpdateInProgress = false;
+    }
+}
+} // namespace nvidia
 
 // allowed firmware image size
 constexpr const size_t firmwareImageLimitBytes =
@@ -501,7 +567,11 @@ inline void checkInitialActivationState(
                             messages::taskAborted(index));
                         task->timer.cancel();
                         task->finishTask();
-                        fwUpdateInProgress = false;
+                        // A later update may hold the guard by now.
+                        if (fwUpdateTaskIndex == task->index)
+                        {
+                            fwUpdateInProgress = false;
+                        }
                     }
                 });
         });

@@ -210,8 +210,10 @@ inline bool handleCreateTask(const boost::system::error_code& ec2,
                 state = std::get_if<std::string>(&property.second);
                 if (state == nullptr)
                 {
-                    taskData->messages.emplace_back(messages::internalError());
-                    fwUpdateInProgress = false;
+                    // Nvidia code starts here
+                    nvidia::abortTaskOnMalformedUpdateStatus(taskData,
+                                                             "Activation");
+                    // Nvidia code ends here
                     return task::completed;
                 }
             }
@@ -277,7 +279,10 @@ inline bool handleCreateTask(const boost::system::error_code& ec2,
                 progress = std::get_if<uint8_t>(&property.second);
                 if (progress == nullptr)
                 {
-                    taskData->messages.emplace_back(messages::internalError());
+                    // Nvidia code starts here
+                    nvidia::abortTaskOnMalformedUpdateStatus(taskData,
+                                                             "Progress");
+                    // Nvidia code ends here
                     return task::completed;
                 }
             }
@@ -319,6 +324,8 @@ inline void createTask(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     task->populateResp(asyncResp->res);
     task->payload.emplace(std::move(payload));
     // Nvidia code starts here
+    // Lets FirmwareUpdateInProgress name this task while it runs.
+    fwUpdateTaskIndex = task->index;
     loggingMatch = std::make_unique<sdbusplus::bus::match_t>(
         *crow::connections::systemBus,
         "interface='org.freedesktop.DBus.ObjectManager',type='signal',"
@@ -576,7 +583,9 @@ inline void monitorForSoftwareAvailable(
         softwareInterfaceAdded(asyncResp, m, std::move(payload));
     };
 
-    fwUpdateInProgress = true;
+    // Nvidia code starts here
+    nvidia::claimFirmwareUpdateGuard();
+    // Nvidia code ends here
 
     fwUpdateMatcher = std::make_unique<sdbusplus::match>(
         *crow::connections::systemBus,

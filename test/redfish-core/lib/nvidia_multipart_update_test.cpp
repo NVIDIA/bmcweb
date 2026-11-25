@@ -5,6 +5,8 @@
 #include "bmcweb_config.h"
 
 #include "async_resp.hpp"
+#include "dbus_singleton.hpp"
+#include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "http/http_body.hpp"
 #include "http/http_request.hpp"
@@ -19,10 +21,12 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/types.h>
+#include <systemd/sd-bus.h>
 #include <unistd.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/http/field.hpp>
@@ -30,11 +34,15 @@
 #include <boost/system/errc.hpp>
 #include <boost/url/url.hpp>
 #include <nlohmann/json.hpp>
+#include <sdbusplus/asio/connection.hpp>
+#include <sdbusplus/message.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <memory>
@@ -635,7 +643,7 @@ TEST(HandleStartUpdateError, UnreachableUpdateAgentIsRetryable)
     for (std::string_view name : updateAgentUnreachableErrors)
     {
         auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
-        handleStartUpdateError(asyncResp, name);
+        handleStartUpdateError(asyncResp, name, "nvfw_release.fwpkg");
         // The agent never saw the request, so this is transient, not a
         // service failure.
         EXPECT_EQ(asyncResp->res.resultInt(), 503) << name;
@@ -650,19 +658,54 @@ TEST(HandleStartUpdateError, InvalidImageStaysAClientError)
 {
     auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
     handleStartUpdateError(
-        asyncResp, "xyz.openbmc_project.Software.Update.Error.InvalidImage");
+        asyncResp, "xyz.openbmc_project.Software.Update.Error.InvalidImage",
+        "nvfw_release.fwpkg");
 
     // The package itself is bad; telling the client to retry later would be
     // misleading.
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
 }
 
-TEST(HandleStartUpdateError, UnknownErrorRemainsInternal)
+TEST(HandleStartUpdateError, AgentRejectionReportsInitiationError)
 {
     auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
-    handleStartUpdateError(asyncResp, "xyz.openbmc_project.Some.Other.Error");
+    handleStartUpdateError(asyncResp, "xyz.openbmc_project.Some.Other.Error",
+                           "nvfw_release.fwpkg");
 
-    EXPECT_EQ(asyncResp->res.resultInt(), 500);
+    // The agent answered and refused the request; bmcweb itself did not fail.
+    EXPECT_EQ(asyncResp->res.resultInt(), 503);
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
+              "NvidiaUpdate.1.3.FirmwareUpdateInitiationError");
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
+              "nvfw_release.fwpkg");
+}
+
+TEST(PLDMUpdateCtx, EmptyPackageIsRejectedBeforeDispatch)
+{
+    std::error_code ec;
+    crow::Request req("", ec);
+    task::Payload payload(req);
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    boost::asio::local::stream_protocol::socket socket(getIoContext());
+    bool failed = false;
+    auto ctx = std::make_shared<PLDMUpdateCtx>(
+        asyncResp, std::move(payload), std::move(socket), "OnReset", false,
+        std::vector<sdbusplus::object_path>{},
+        FirmwarePackageInfo{"nvfw_release.fwpkg", 0}, false, []() {},
+        [&failed]() { failed = true; });
+    redfish::fwUpdateInProgress = false;
+
+    // Nothing was written to the staging file.
+    ctx->doUpdate();
+
+    EXPECT_TRUE(failed);
+    EXPECT_EQ(asyncResp->res.resultInt(), 400);
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
+              "NvidiaUpdate.1.3.FirmwarePackageEmpty");
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
+              "nvfw_release.fwpkg");
+    // The update guard is not claimed for a request that is rejected.
+    EXPECT_FALSE(redfish::fwUpdateInProgress);
 }
 
 TEST(ErrorHandler, AlwaysReturnsSuccess)
@@ -2095,6 +2138,97 @@ TEST(OnHttpClientDataSendComplete, SatelliteRejectionIsRelayedUnchanged)
               std::string::npos);
 }
 
+// What a satellite answers when it is already running a firmware update
+nlohmann::json satelliteUpdateInProgress(std::string_view task)
+{
+    std::string text =
+        std::format("Firmware update task '{}' is already in progress.", task);
+    nlohmann::json::object_t message;
+    message["MessageId"] = "NvidiaUpdate.1.3.FirmwareUpdateInProgress";
+    message["Message"] = text;
+    message["MessageArgs"] = nlohmann::json::array({task});
+    nlohmann::json::object_t error;
+    error["code"] = "NvidiaUpdate.1.3.FirmwareUpdateInProgress";
+    error["message"] = text;
+    error["@Message.ExtendedInfo"] = nlohmann::json::array({message});
+    nlohmann::json body;
+    body["error"] = std::move(error);
+    return body;
+}
+
+TEST(AddPrefixToUpdateInProgressTask, NamesTheSatelliteTaskByItsAggregatedUri)
+{
+    nlohmann::json body =
+        satelliteUpdateInProgress("/redfish/v1/TaskService/Tasks/0");
+
+    addPrefixToUpdateInProgressTask(body, "HGX");
+
+    const nlohmann::json& message = body["error"]["@Message.ExtendedInfo"][0];
+    EXPECT_EQ(message["MessageArgs"][0], "/redfish/v1/TaskService/Tasks/HGX_0");
+    EXPECT_EQ(
+        message["Message"],
+        "Firmware update task '/redfish/v1/TaskService/Tasks/HGX_0' is already in progress.");
+    EXPECT_EQ(
+        body["error"]["message"],
+        "Firmware update task '/redfish/v1/TaskService/Tasks/HGX_0' is already in progress.");
+}
+
+TEST(AddPrefixToUpdateInProgressTask, KeepsTheTaskCollection)
+{
+    // Before its task exists the satellite names the collection, which is
+    // not a resource of the satellite.
+    nlohmann::json body =
+        satelliteUpdateInProgress("/redfish/v1/TaskService/Tasks");
+    const nlohmann::json expected = body;
+
+    addPrefixToUpdateInProgressTask(body, "HGX");
+
+    EXPECT_EQ(body, expected);
+}
+
+TEST(AddPrefixToUpdateInProgressTask, KeepsOtherMessagesAndBodies)
+{
+    nlohmann::json other =
+        satelliteUpdateInProgress("/redfish/v1/TaskService/Tasks/0");
+    other["error"]["@Message.ExtendedInfo"][0]["MessageId"] =
+        "Base.1.19.ResourceInUse";
+    const nlohmann::json expectedOther = other;
+    addPrefixToUpdateInProgressTask(other, "HGX");
+    EXPECT_EQ(other, expectedOther);
+
+    // A body without an error object, and one that is not an object
+    nlohmann::json task;
+    task["@odata.id"] = "/redfish/v1/TaskService/Tasks/0";
+    const nlohmann::json expectedTask = task;
+    addPrefixToUpdateInProgressTask(task, "HGX");
+    EXPECT_EQ(task, expectedTask);
+
+    nlohmann::json empty;
+    addPrefixToUpdateInProgressTask(empty, "HGX");
+    EXPECT_TRUE(empty.is_null());
+}
+
+TEST(OnHttpClientDataSendComplete, SatelliteUpdateInProgressNamesAggregatedTask)
+{
+    auto ctx = makeCtx();
+    ctx->asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    boost::urls::url host("https://172.31.13.241:8080");
+
+    crow::Response res;
+    res.result(boost::beast::http::status::conflict);
+    res.addHeader(boost::beast::http::field::content_type, "application/json");
+    res.write(
+        satelliteUpdateInProgress("/redfish/v1/TaskService/Tasks/3").dump());
+    ctx->onHttpClientDataSendComplete(
+        ctx, std::string(BMCWEB_REDFISH_AGGREGATION_PREFIX), host, false, 0,
+        res);
+
+    EXPECT_EQ(ctx->asyncResp->res.resultInt(), 409);
+    EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0],
+              std::format("/redfish/v1/TaskService/Tasks/{}_3",
+                          BMCWEB_REDFISH_AGGREGATION_PREFIX));
+}
+
 // ---------------------------------------------------------------------------
 // Request intake headers
 // ---------------------------------------------------------------------------
@@ -2149,6 +2283,229 @@ TEST(GetUpdateMessage, MctpDiscoveryCommandFailedRendersFromRegistry)
     EXPECT_EQ(
         msg["Resolution"],
         "Collect the BMC logs, power-cycle the baseboard, then retry the firmware update. If the issue persists, contact support.");
+}
+
+TEST(FirmwareUpdateTaskUri, NamesTheCollectionBeforeAnyUpdateTask)
+{
+    redfish::fwUpdateTaskIndex.reset();
+
+    EXPECT_EQ(redfish::nvidia::firmwareUpdateTaskUri(),
+              "/redfish/v1/TaskService/Tasks");
+}
+
+TEST(MalformedUpdateStatusMessage, NamesThePropertyAndTheRecovery)
+{
+    nlohmann::json::object_t message =
+        redfish::nvidia::malformedUpdateStatusMessage("Activation");
+
+    EXPECT_EQ(message["MessageId"], "ResourceEvent.1.3.ResourceErrorsDetected");
+    EXPECT_EQ(
+        message["Message"],
+        "The resource property Activation has detected errors of type 'unexpected D-Bus variant type'.");
+    EXPECT_EQ(
+        message["MessageArgs"],
+        nlohmann::json::array({"Activation", "unexpected D-Bus variant type"}));
+    EXPECT_EQ(message["MessageSeverity"], "Critical");
+    EXPECT_EQ(
+        message["Resolution"],
+        "Retry the firmware update. If the malformed status recurs, collect BMC diagnostics and the PLDM Update Agent logs before retrying.");
+}
+
+// Tasks install a match and a timer, so these need a bus.
+class FirmwareUpdateTaskTest : public ::testing::Test
+{
+  protected:
+    boost::asio::io_context ioc;
+    std::unique_ptr<sdbusplus::asio::connection> conn;
+
+    void SetUp() override
+    {
+        try
+        {
+            conn = std::make_unique<sdbusplus::asio::connection>(ioc);
+        }
+        catch (const std::exception& e)
+        {
+            GTEST_SKIP() << "D-Bus not available: " << e.what();
+        }
+        crow::connections::systemBus = conn.get();
+    }
+
+    void TearDown() override
+    {
+        task::TaskRegistry::getInstance().getTasks().clear();
+        redfish::fwUpdateTaskIndex.reset();
+        redfish::fwUpdateInProgress = false;
+        crow::connections::systemBus = nullptr;
+    }
+
+    static std::shared_ptr<task::TaskData> createTestTask()
+    {
+        return task::TaskData::createTask(
+            [](boost::system::error_code, sdbusplus::message_t&,
+               const std::shared_ptr<task::TaskData>&) {
+                return !task::completed;
+            },
+            "");
+    }
+
+    // PropertiesChanged as the PLDM Update Agent emits it for an update.
+    sdbusplus::message_t propertiesChanged(
+        const std::string& iface,
+        const dbus::utility::DBusPropertiesMap& values)
+    {
+        auto msg = conn->new_method_call(
+            "xyz.openbmc_project.PLDM", "/xyz/openbmc_project/software/1",
+            "org.freedesktop.DBus.Properties", "PropertiesChanged");
+        msg.append(iface, values);
+        sd_bus_message_seal(msg.get(), 0, 0);
+        sd_bus_message_rewind(msg.get(), 1);
+        return msg;
+    }
+};
+
+TEST_F(FirmwareUpdateTaskTest, UriNamesTheRunningTask)
+{
+    std::shared_ptr<task::TaskData> updateTask = createTestTask();
+    redfish::fwUpdateTaskIndex = updateTask->index;
+
+    EXPECT_EQ(redfish::nvidia::firmwareUpdateTaskUri(),
+              std::format("/redfish/v1/TaskService/Tasks/{}",
+                          updateTask->index));
+}
+
+TEST_F(FirmwareUpdateTaskTest, UriNamesTheCollectionOnceTheTaskEnded)
+{
+    std::shared_ptr<task::TaskData> updateTask = createTestTask();
+    redfish::fwUpdateTaskIndex = updateTask->index;
+
+    updateTask->finishTask();
+
+    // The index is left over from an update that is no longer running.
+    EXPECT_EQ(redfish::nvidia::firmwareUpdateTaskUri(),
+              "/redfish/v1/TaskService/Tasks");
+}
+
+TEST_F(FirmwareUpdateTaskTest, UriNamesTheCollectionWhenTheTaskIsGone)
+{
+    redfish::fwUpdateTaskIndex = createTestTask()->index;
+
+    task::TaskRegistry::getInstance().getTasks().clear();
+
+    EXPECT_EQ(redfish::nvidia::firmwareUpdateTaskUri(),
+              "/redfish/v1/TaskService/Tasks");
+}
+
+TEST_F(FirmwareUpdateTaskTest, InProgressRejectionNamesTheRunningTask)
+{
+    std::shared_ptr<task::TaskData> updateTask = createTestTask();
+    redfish::fwUpdateTaskIndex = updateTask->index;
+    redfish::fwUpdateInProgress = true;
+    std::error_code ec;
+    crow::Request req("", ec);
+    task::Payload payload(req);
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    boost::asio::local::stream_protocol::socket socket(getIoContext());
+    auto ctx = std::make_shared<PLDMUpdateCtx>(
+        asyncResp, std::move(payload), std::move(socket), "OnReset", false,
+        std::vector<sdbusplus::object_path>{}, FirmwarePackageInfo{}, false,
+        []() {}, []() {});
+
+    ctx->doUpdate();
+
+    EXPECT_EQ(asyncResp->res.resultInt(), 409);
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
+              "NvidiaUpdate.1.3.FirmwareUpdateInProgress");
+    EXPECT_EQ(errorMessage(asyncResp->res)["MessageArgs"][0],
+              std::format("/redfish/v1/TaskService/Tasks/{}",
+                          updateTask->index));
+}
+
+TEST_F(FirmwareUpdateTaskTest, MalformedActivationEndsTheTaskWithItsCause)
+{
+    std::shared_ptr<task::TaskData> updateTask = createTestTask();
+    redfish::fwUpdateInProgress = true;
+    redfish::fwUpdateTaskIndex = updateTask->index;
+    dbus::utility::DBusPropertiesMap values;
+    // Activation is a string enumeration; a number cannot be interpreted.
+    values.emplace_back("Activation",
+                        dbus::utility::DbusVariantType(uint32_t{1}));
+    sdbusplus::message_t msg =
+        propertiesChanged("xyz.openbmc_project.Software.Activation", values);
+
+    EXPECT_EQ(redfish::handleCreateTask({}, msg, updateTask), task::completed);
+
+    EXPECT_FALSE(redfish::fwUpdateInProgress);
+    ASSERT_EQ(updateTask->messages.size(), 2U);
+    EXPECT_EQ(updateTask->messages[0]["MessageId"],
+              "ResourceEvent.1.3.ResourceErrorsDetected");
+    EXPECT_EQ(updateTask->messages[0]["MessageArgs"][0], "Activation");
+    EXPECT_EQ(updateTask->messages[1]["MessageId"],
+              "TaskEvent.1.0.TaskAborted");
+    // The monitor has stopped, so the task must not be left Running.
+    EXPECT_EQ(updateTask->state, "Exception");
+    EXPECT_TRUE(updateTask->endTime.has_value());
+    EXPECT_EQ(updateTask->status, "Critical");
+}
+
+TEST_F(FirmwareUpdateTaskTest, MalformedProgressEndsTheTaskWithItsCause)
+{
+    std::shared_ptr<task::TaskData> updateTask = createTestTask();
+    redfish::fwUpdateInProgress = true;
+    redfish::fwUpdateTaskIndex = updateTask->index;
+    dbus::utility::DBusPropertiesMap values;
+    // Progress is a byte; a string cannot be interpreted.
+    values.emplace_back("Progress",
+                        dbus::utility::DbusVariantType(std::string("50")));
+    sdbusplus::message_t msg = propertiesChanged(
+        "xyz.openbmc_project.Software.ActivationProgress", values);
+
+    EXPECT_EQ(redfish::handleCreateTask({}, msg, updateTask), task::completed);
+
+    // Nothing else releases the guard once the monitor has stopped; a
+    // guard left set rejects every later update until bmcweb restarts.
+    EXPECT_FALSE(redfish::fwUpdateInProgress);
+    ASSERT_EQ(updateTask->messages.size(), 2U);
+    EXPECT_EQ(updateTask->messages[0]["MessageId"],
+              "ResourceEvent.1.3.ResourceErrorsDetected");
+    EXPECT_EQ(updateTask->messages[0]["MessageArgs"][0], "Progress");
+    EXPECT_EQ(updateTask->messages[1]["MessageId"],
+              "TaskEvent.1.0.TaskAborted");
+    EXPECT_EQ(updateTask->state, "Exception");
+    EXPECT_TRUE(updateTask->endTime.has_value());
+}
+
+TEST_F(FirmwareUpdateTaskTest, ClaimingTheGuardForgetsTheEarlierTask)
+{
+    std::shared_ptr<task::TaskData> earlierTask = createTestTask();
+    redfish::fwUpdateTaskIndex = earlierTask->index;
+
+    redfish::nvidia::claimFirmwareUpdateGuard();
+
+    EXPECT_TRUE(redfish::fwUpdateInProgress);
+    EXPECT_FALSE(redfish::fwUpdateTaskIndex.has_value());
+    // The new update has no task yet, so the collection is named
+    EXPECT_EQ(redfish::nvidia::firmwareUpdateTaskUri(),
+              "/redfish/v1/TaskService/Tasks");
+}
+
+TEST_F(FirmwareUpdateTaskTest, MalformedStatusOfAnEarlierTaskKeepsTheGuard)
+{
+    // The task of an earlier update is still monitored when a new request
+    // claims the guard; its malformed signal must not unlock the new update.
+    std::shared_ptr<task::TaskData> earlierTask = createTestTask();
+    redfish::fwUpdateTaskIndex = earlierTask->index;
+    redfish::nvidia::claimFirmwareUpdateGuard();
+    dbus::utility::DBusPropertiesMap values;
+    values.emplace_back("Progress",
+                        dbus::utility::DbusVariantType(std::string("50")));
+    sdbusplus::message_t msg = propertiesChanged(
+        "xyz.openbmc_project.Software.ActivationProgress", values);
+
+    EXPECT_EQ(redfish::handleCreateTask({}, msg, earlierTask), task::completed);
+
+    EXPECT_TRUE(redfish::fwUpdateInProgress);
+    EXPECT_EQ(earlierTask->state, "Exception");
 }
 
 } // namespace

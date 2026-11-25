@@ -115,6 +115,23 @@ void firmwareUpdateInProgress(crow::Response& res, std::string_view arg1);
 void firmwareUpdateTargetInvalid(crow::Response& res, std::string_view arg1);
 
 /**
+ * @brief NvidiaUpdate.FirmwarePackageEmpty, sets 400 Bad Request.
+ *
+ * @param res[in] - response
+ * @param arg1[in] - uploaded firmware package name
+ */
+void firmwarePackageEmpty(crow::Response& res, std::string_view arg1);
+
+/**
+ * @brief NvidiaUpdate.FirmwareUpdateInitiationError, sets 503 Service
+ * Unavailable.
+ *
+ * @param res[in] - response
+ * @param arg1[in] - uploaded firmware package name
+ */
+void firmwareUpdateInitiationError(crow::Response& res, std::string_view arg1);
+
+/**
  * @brief Base.ServiceTemporarilyUnavailable with a caller-supplied resolution.
  *
  * The registry resolution ("Wait for the indicated retry duration and retry the

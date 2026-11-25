@@ -63,6 +63,46 @@ inline std::string formatMiB(size_t bytes)
                        static_cast<double>(bytes) / (1024.0 * 1024.0));
 }
 
+// A satellite that is already running an update names its own task in
+// FirmwareUpdateInProgress.  The aggregator fixes URI properties only, so
+// prefix the task here: in the argument and in the two message texts.
+inline void addPrefixToUpdateInProgressTask(nlohmann::json& body,
+                                            std::string_view prefix)
+{
+    const nlohmann::json::json_pointer messagePtr(
+        "/error/@Message.ExtendedInfo/0");
+    const nlohmann::json::json_pointer taskPtr("/MessageArgs/0");
+    if (!body.contains(messagePtr) || !body[messagePtr].contains(taskPtr))
+    {
+        return;
+    }
+    nlohmann::json& message = body[messagePtr];
+    auto text = [](nlohmann::json& object, const char* key) {
+        auto it = object.find(key);
+        return it == object.end() ? nullptr : it->get_ptr<std::string*>();
+    };
+    const std::string* messageId = text(message, "MessageId");
+    std::string* task = message[taskPtr].get_ptr<std::string*>();
+    if (messageId == nullptr || task == nullptr ||
+        !messageId->ends_with(".FirmwareUpdateInProgress"))
+    {
+        return;
+    }
+    std::string prefixed = *task;
+    addPrefixToStringItem(prefixed, prefix);
+    for (std::string* target :
+         {text(message, "Message"), text(body["error"], "message")})
+    {
+        size_t pos =
+            target == nullptr ? std::string::npos : target->find(*task);
+        if (pos != std::string::npos && prefixed != *task)
+        {
+            target->replace(pos, task->size(), prefixed);
+        }
+    }
+    *task = std::move(prefixed);
+}
+
 enum class TargetType
 {
     Error,
@@ -72,12 +112,6 @@ enum class TargetType
     SatelliteOmitTargets
 };
 
-/**
- * @brief Translate a StartUpdate D-Bus error into a Redfish response
- *
- * @param[in] asyncResp - Async response object
- * @param[in] errName - D-Bus error name from the StartUpdate reply
- */
 // D-Bus errors that mean the update agent never processed the request: it is
 // not running, or it did not answer in time.  Both are transient, so the
 // client is told to retry rather than that the service failed internally.
@@ -86,9 +120,16 @@ constexpr std::array<std::string_view, 4> updateAgentUnreachableErrors{
     "org.freedesktop.DBus.Error.NoReply", "org.freedesktop.DBus.Error.Timeout",
     "org.freedesktop.DBus.Error.TimedOut"};
 
+/**
+ * @brief Translate a StartUpdate D-Bus error into a Redfish response
+ *
+ * @param[in] asyncResp - Async response object
+ * @param[in] errName - D-Bus error name from the StartUpdate reply
+ * @param[in] packageName - Name of the uploaded firmware package
+ */
 inline void handleStartUpdateError(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    std::string_view errName)
+    std::string_view errName, std::string_view packageName)
 {
     if (std::ranges::find(updateAgentUnreachableErrors, errName) !=
         updateAgentUnreachableErrors.end())
@@ -101,7 +142,9 @@ inline void handleStartUpdateError(
         messages::missingOrMalformedPart(asyncResp->res);
         return;
     }
-    messages::internalError(asyncResp->res);
+    // The agent answered and refused the request, for example because it
+    // could not access or map the staged package.
+    messages::firmwareUpdateInitiationError(asyncResp->res, packageName);
 }
 
 inline void handleStartUpdate(
@@ -123,7 +166,7 @@ inline void handleStartUpdate(
         {
             BMCWEB_LOG_ERROR("StartUpdate D-Bus error: {} - {}",
                              dbusError->name, dbusError->message);
-            handleStartUpdateError(asyncResp, dbusError->name);
+            handleStartUpdateError(asyncResp, dbusError->name, packageName);
         }
         else
         {
@@ -159,15 +202,15 @@ inline void startSoftwareUpdate(
     if (redfish::fwUpdateInProgress)
     {
         BMCWEB_LOG_ERROR("Update already in progress.");
-        redfish::messages::firmwareUpdateInProgress(
-            asyncResp->res, "/redfish/v1/TaskService/Tasks");
+        redfish::messages::firmwareUpdateInProgress(asyncResp->res,
+                                                    firmwareUpdateTaskUri());
         onError();
         return;
     }
 
     sdbusplus::message::unix_fd fd(fileGetSocket.native_handle());
 
-    redfish::fwUpdateInProgress = true;
+    claimFirmwareUpdateGuard();
 
     dbus::utility::async_method_call(
         asyncResp,
@@ -358,11 +401,20 @@ struct PLDMUpdateCtx : public std::enable_shared_from_this<PLDMUpdateCtx>
         {
             BMCWEB_LOG_ERROR("Update already in progress.");
             redfish::messages::firmwareUpdateInProgress(
-                asyncResp->res, "/redfish/v1/TaskService/Tasks");
+                asyncResp->res, firmwareUpdateTaskUri());
             onError();
             return;
         }
-        redfish::fwUpdateInProgress = true;
+        // The whole package is staged by now, so an empty one is rejected
+        // here instead of being handed to the update agent.
+        if (stagedSize() == 0)
+        {
+            BMCWEB_LOG_ERROR("UpdateFile part is empty");
+            messages::firmwarePackageEmpty(asyncResp->res, package.name);
+            onError();
+            return;
+        }
+        claimFirmwareUpdateGuard();
 
         // self holds the staging FD open until StartUpdate answers.  sd-bus
         // sends a dup of it, so this only makes the lifetime explicit.
@@ -1091,7 +1143,7 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
         {
             BMCWEB_LOG_ERROR("Update already in progress.");
             redfish::messages::firmwareUpdateInProgress(
-                asyncResp->res, "/redfish/v1/TaskService/Tasks");
+                asyncResp->res, firmwareUpdateTaskUri());
             failClientResponse();
             return;
         }
@@ -1520,6 +1572,11 @@ struct UpdateCtx : public std::enable_shared_from_this<UpdateCtx>
                 messages::couldNotEstablishConnection(satelliteHost));
         }
         redfish::RedfishAggregator::processResponse(prefix, asyncResp, res);
+        if (res.result() == boost::beast::http::status::conflict)
+        {
+            // The satellite is already running an update and names its task.
+            addPrefixToUpdateInProgressTask(asyncResp->res.jsonValue, prefix);
+        }
         responseReady = true;
         releaseClientResponseIfReady();
     }

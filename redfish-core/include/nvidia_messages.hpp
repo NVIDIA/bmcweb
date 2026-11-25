@@ -408,6 +408,21 @@ inline nlohmann::json firmwareUpdateTargetInvalid(std::string_view arg1)
         args);
 }
 
+inline nlohmann::json firmwarePackageEmpty(std::string_view arg1)
+{
+    std::array<std::string_view, 1> args{arg1};
+    return getLogNvidia(
+        redfish::registries::NvidiaUpdate::Index::firmwarePackageEmpty, args);
+}
+
+inline nlohmann::json firmwareUpdateInitiationError(std::string_view arg1)
+{
+    std::array<std::string_view, 1> args{arg1};
+    return getLogNvidia(
+        redfish::registries::NvidiaUpdate::Index::firmwareUpdateInitiationError,
+        args);
+}
+
 inline nlohmann::json firmwarePackage(std::string_view arg1)
 {
     std::array<std::string_view, 1> args{arg1};

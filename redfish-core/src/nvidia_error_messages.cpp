@@ -127,6 +127,19 @@ void firmwareUpdateTargetInvalid(crow::Response& res, std::string_view arg1)
                           messages::firmwareUpdateTargetInvalid(arg1));
 }
 
+void firmwarePackageEmpty(crow::Response& res, std::string_view arg1)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, messages::firmwarePackageEmpty(arg1));
+}
+
+void firmwareUpdateInitiationError(crow::Response& res, std::string_view arg1)
+{
+    res.result(boost::beast::http::status::service_unavailable);
+    addMessageToErrorJson(res.jsonValue,
+                          messages::firmwareUpdateInitiationError(arg1));
+}
+
 void serviceTemporarilyUnavailableMsg(
     crow::Response& res, std::string_view arg1, const std::string& resolution)
 {
