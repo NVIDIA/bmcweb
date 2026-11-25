@@ -47,7 +47,8 @@ inline void handleSystemsDBusEventLogEntryCollection(
         return;
     }
     eventlog_utils::dBusEventLogEntryCollection(
-        asyncResp, eventlog_utils::LogServiceParentCollection::Systems);
+        asyncResp, eventlog_utils::LogServiceParentCollection::Systems,
+        eventlog_utils::canWriteJsonText(req, *asyncResp));
 }
 
 inline void handleSystemsDBusEventLogEntryGet(

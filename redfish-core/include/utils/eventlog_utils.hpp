@@ -13,6 +13,9 @@
 #include "generated/enums/log_service.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
+#include "http_utility.hpp"
+#include "human_sort.hpp"
+#include "io_context_singleton.hpp"
 #include "logging.hpp"
 #include "registries.hpp"
 #include "str_utility.hpp"
@@ -26,11 +29,14 @@
 
 #include <asm-generic/errno.h>
 
+#include <boost/asio/post.hpp>
+#include <boost/beast/http/field.hpp>
 #include <boost/beast/http/status.hpp>
 #include <boost/url/format.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -667,9 +673,165 @@ inline void afterLogEntriesGetManagedObjects(
     asyncResp->res.jsonValue["Members"] = std::move(entriesArray);
 }
 
+inline bool canWriteJsonText(const crow::Request& req,
+                             const bmcweb::AsyncResp& asyncResp)
+{
+    using http_helpers::ContentType;
+    constexpr std::array<ContentType, 3> allowed{
+        ContentType::CBOR, ContentType::JSON, ContentType::HTML};
+    const ContentType preferred = http_helpers::getPreferredContentType(
+        req.getHeaderValue(boost::beast::http::field::accept), allowed);
+    return asyncResp.res.isSentToClient() && req.url().params().empty() &&
+           asyncResp.res.jsonValue.empty() && preferred != ContentType::HTML &&
+           preferred != ContentType::CBOR;
+}
+
+// nullopt Id sorts first, as in json_util::objectKeyCmp
+struct LogEntryText
+{
+    std::optional<std::string> id;
+    std::string text;
+};
+
+inline LogEntryText logEntryToText(const nlohmann::json& entry)
+{
+    LogEntryText out;
+    auto idIt = entry.find("Id");
+    if (idIt != entry.end())
+    {
+        const std::string* id = idIt->get_ptr<const std::string*>();
+        if (id != nullptr)
+        {
+            out.id = *id;
+        }
+    }
+    std::string text =
+        entry.dump(2, ' ', true, nlohmann::json::error_handler_t::replace);
+    out.text.reserve(text.size() +
+                     (4 * static_cast<size_t>(std::ranges::count(text, '\n'))));
+    for (char c : text)
+    {
+        out.text += c;
+        if (c == '\n')
+        {
+            out.text += "    ";
+        }
+    }
+    return out;
+}
+
+// Byte for byte what completeResponseFields() makes of the tree
+inline std::string logEntryCollectionToText(
+    nlohmann::json::object_t&& collection, std::vector<LogEntryText>& members)
+{
+    std::ranges::sort(members,
+                      [](const LogEntryText& a, const LogEntryText& b) {
+                          if (!a.id || !b.id)
+                          {
+                              return !a.id && b.id;
+                          }
+                          return alphanumComp(*a.id, *b.id) < 0;
+                      });
+    constexpr std::string_view placeholder = "\"@@Members@@\"";
+    collection["Members@odata.count"] = members.size();
+    collection["Members"] = std::string("@@Members@@");
+    std::string frame =
+        nlohmann::json(std::move(collection))
+            .dump(2, ' ', true, nlohmann::json::error_handler_t::replace);
+    const size_t at = frame.find(placeholder);
+
+    size_t membersSize = 2;
+    if (!members.empty())
+    {
+        membersSize = 6 + 4 + ((members.size() - 1) * 6);
+        for (const LogEntryText& member : members)
+        {
+            membersSize += member.text.size();
+        }
+    }
+    std::string body;
+    body.reserve(frame.size() - placeholder.size() + membersSize);
+    body.append(frame, 0, at);
+    if (members.empty())
+    {
+        body += "[]";
+    }
+    else
+    {
+        body += "[\n    ";
+        bool first = true;
+        for (LogEntryText& member : members)
+        {
+            if (!first)
+            {
+                body += ",\n    ";
+            }
+            first = false;
+            body += member.text;
+            std::string().swap(member.text);
+        }
+        body += "\n  ]";
+    }
+    body.append(frame, at + placeholder.size());
+    return body;
+}
+
+inline void afterLogEntriesGetManagedObjectsAsText(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    nlohmann::json::object_t& collection, const std::string& collectionStr,
+    const std::string_view memberId, const std::string& logEntryDescriptor,
+    const boost::system::error_code& ec, sdbusplus::message_t& msg)
+{
+    auto toTree = [&asyncResp, &collection]() {
+        for (auto& [key, value] : collection)
+        {
+            asyncResp->res.jsonValue[key] = std::move(value);
+        }
+    };
+    if (ec)
+    {
+        toTree();
+        afterLogEntriesGetManagedObjects(asyncResp, collectionStr, memberId,
+                                         logEntryDescriptor, ec, msg);
+        return;
+    }
+    std::vector<LogEntryText> members;
+    bool entryOk = true;
+    bool parsed = dbus::utility::forEachManagedObject(
+        msg, [&](const sdbusplus::object_path& /*path*/,
+                 const dbus::utility::DBusInterfacesMap& interfaces) {
+            nlohmann::json::array_t entry;
+            entryOk = appendLogEntryFromObject(asyncResp, entry, interfaces,
+                                               collectionStr, memberId,
+                                               logEntryDescriptor);
+            if (entryOk && !entry.empty())
+            {
+                members.emplace_back(logEntryToText(entry.front()));
+            }
+            return entryOk;
+        });
+    if (!entryOk)
+    {
+        toTree();
+        return;
+    }
+    if (!parsed)
+    {
+        toTree();
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    boost::asio::post(getIoContext(), [asyncResp,
+                                       collection = std::move(collection),
+                                       members = std::move(members)]() mutable {
+        asyncResp->res.writeSerializedJson(
+            logEntryCollectionToText(std::move(collection), members));
+    });
+}
+
 inline void dBusEventLogEntryCollection(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    LogServiceParentCollection collection)
+    LogServiceParentCollection collection, bool asText = false)
 {
     const std::string_view memberId =
         getMemberIdFromParentCollection(collection);
@@ -686,19 +848,35 @@ inline void dBusEventLogEntryCollection(
 
     // Collections don't include the static data added by SubRoute
     // because it has a duplicate entry for members
-    asyncResp->res.jsonValue["@odata.type"] =
-        "#LogEntryCollection.LogEntryCollection";
-    asyncResp->res.jsonValue["@odata.id"] =
+    nlohmann::json::object_t frame;
+    frame["@odata.type"] = "#LogEntryCollection.LogEntryCollection";
+    frame["@odata.id"] =
         boost::urls::format("/redfish/v1/{}/{}/LogServices/EventLog/Entries",
                             collectionStr, memberId);
-    asyncResp->res.jsonValue["Name"] =
-        std::format("{} Event Log Entries", logEntryDescriptor);
-    asyncResp->res.jsonValue["Description"] =
+    frame["Name"] = std::format("{} Event Log Entries", logEntryDescriptor);
+    frame["Description"] =
         std::format("Collection of {} Event Log Entries", logEntryDescriptor);
 
     // DBus implementation of EventLog/Entries
     // Make call to Logging Service to find all log entry objects
     sdbusplus::object_path path("/xyz/openbmc_project/logging");
+    if (asText)
+    {
+        dbus::utility::getManagedObjectsMessage(
+            "xyz.openbmc_project.Logging", path,
+            [asyncResp, frame = std::move(frame), collectionStr, memberId,
+             logEntryDescriptor](const boost::system::error_code& ec,
+                                 sdbusplus::message_t& msg) mutable {
+                afterLogEntriesGetManagedObjectsAsText(
+                    asyncResp, frame, collectionStr, memberId,
+                    logEntryDescriptor, ec, msg);
+            });
+        return;
+    }
+    for (auto& [key, value] : frame)
+    {
+        asyncResp->res.jsonValue[key] = std::move(value);
+    }
     dbus::utility::getManagedObjectsMessage(
         "xyz.openbmc_project.Logging", path,
         [asyncResp, collectionStr, memberId, logEntryDescriptor](
