@@ -198,7 +198,7 @@ inline bool parsePostCode(std::string_view postCodeID, uint64_t& currentValue,
 struct PostCodeText
 {
     bool active = true;
-    std::vector<eventlog_utils::LogEntryText> members;
+    eventlog_utils::LogEntryTexts members;
 };
 
 inline void postCodeTextToTree(crow::Response& res, PostCodeText* text)
@@ -209,15 +209,18 @@ inline void postCodeTextToTree(crow::Response& res, PostCodeText* text)
     }
     text->active = false;
     nlohmann::json& members = res.jsonValue["Members"];
-    for (const eventlog_utils::LogEntryText& member : text->members)
+    for (const eventlog_utils::LogEntryTexts::Entry& member :
+         text->members.entries)
     {
-        std::optional<nlohmann::json> entry = parseStringAsJson(member.text);
+        std::optional<nlohmann::json> entry = parseStringAsJson(
+            std::string_view(text->members.blocks[member.block])
+                .substr(member.begin, member.size));
         if (entry)
         {
             members.push_back(std::move(*entry));
         }
     }
-    text->members.clear();
+    text->members = {};
 }
 
 inline void writePostCodeText(crow::Response& res, PostCodeText* text)
@@ -371,8 +374,8 @@ static bool fillPostCodeEntry(
 
         if (text != nullptr && text->active)
         {
-            text->members.emplace_back(eventlog_utils::logEntryToText(
-                nlohmann::json(std::move(bmcLogEntry))));
+            eventlog_utils::addLogEntryText(
+                text->members, nlohmann::json(std::move(bmcLogEntry)));
             continue;
         }
         nlohmann::json& logEntryArray = asyncResp->res.jsonValue["Members"];

@@ -686,16 +686,25 @@ inline bool canWriteJsonText(const crow::Request& req,
            preferred != ContentType::CBOR;
 }
 
-// nullopt Id sorts first, as in json_util::objectKeyCmp
-struct LogEntryText
+// LogEntry texts, kept in a few large blocks (not one string each) so the
+// heap does not fragment
+struct LogEntryTexts
 {
-    std::optional<std::string> id;
-    std::string text;
+    struct Entry
+    {
+        // nullopt sorts first, as in json_util::objectKeyCmp
+        std::optional<std::string> id;
+        size_t block = 0;
+        size_t begin = 0;
+        size_t size = 0;
+    };
+    std::vector<std::string> blocks;
+    std::vector<Entry> entries;
 };
 
-inline LogEntryText logEntryToText(const nlohmann::json& entry)
+inline void addLogEntryText(LogEntryTexts& texts, const nlohmann::json& entry)
 {
-    LogEntryText out;
+    LogEntryTexts::Entry& out = texts.entries.emplace_back();
     auto idIt = entry.find("Id");
     if (idIt != entry.end())
     {
@@ -707,23 +716,32 @@ inline LogEntryText logEntryToText(const nlohmann::json& entry)
     }
     std::string text =
         entry.dump(2, ' ', true, nlohmann::json::error_handler_t::replace);
-    out.text.reserve(text.size() +
-                     (4 * static_cast<size_t>(std::ranges::count(text, '\n'))));
+    out.size = text.size() +
+               (4 * static_cast<size_t>(std::ranges::count(text, '\n')));
+    constexpr size_t blockSize = size_t{256} * 1024;
+    if (texts.blocks.empty() ||
+        texts.blocks.back().capacity() - texts.blocks.back().size() < out.size)
+    {
+        texts.blocks.emplace_back().reserve(std::max(blockSize, out.size));
+    }
+    std::string& block = texts.blocks.back();
+    out.block = texts.blocks.size() - 1;
+    out.begin = block.size();
     for (char c : text)
     {
-        out.text += c;
+        block += c;
         if (c == '\n')
         {
-            out.text += "    ";
+            block += "    ";
         }
     }
-    return out;
 }
 
 // Byte for byte what completeResponseFields() makes of the tree
 inline std::string collectionToText(nlohmann::json::object_t&& collection,
-                                    std::vector<LogEntryText>& members)
+                                    LogEntryTexts& texts)
 {
+    const std::vector<LogEntryTexts::Entry>& members = texts.entries;
     constexpr std::string_view placeholder = "\"@@Members@@\"";
     collection["Members"] = std::string("@@Members@@");
     std::string frame =
@@ -732,12 +750,14 @@ inline std::string collectionToText(nlohmann::json::object_t&& collection,
     const size_t at = frame.find(placeholder);
 
     size_t membersSize = 2;
+    std::vector<size_t> pending(texts.blocks.size());
     if (!members.empty())
     {
         membersSize = 6 + 4 + ((members.size() - 1) * 6);
-        for (const LogEntryText& member : members)
+        for (const LogEntryTexts::Entry& member : members)
         {
-            membersSize += member.text.size();
+            membersSize += member.size;
+            pending[member.block]++;
         }
     }
     std::string body;
@@ -751,15 +771,18 @@ inline std::string collectionToText(nlohmann::json::object_t&& collection,
     {
         body += "[\n    ";
         bool first = true;
-        for (LogEntryText& member : members)
+        for (const LogEntryTexts::Entry& member : members)
         {
             if (!first)
             {
                 body += ",\n    ";
             }
             first = false;
-            body += member.text;
-            std::string().swap(member.text);
+            body.append(texts.blocks[member.block], member.begin, member.size);
+            if (--pending[member.block] == 0)
+            {
+                std::string().swap(texts.blocks[member.block]);
+            }
         }
         body += "\n  ]";
     }
@@ -768,18 +791,19 @@ inline std::string collectionToText(nlohmann::json::object_t&& collection,
 }
 
 inline std::string logEntryCollectionToText(
-    nlohmann::json::object_t&& collection, std::vector<LogEntryText>& members)
+    nlohmann::json::object_t&& collection, LogEntryTexts& texts)
 {
-    std::ranges::sort(members,
-                      [](const LogEntryText& a, const LogEntryText& b) {
-                          if (!a.id || !b.id)
-                          {
-                              return !a.id && b.id;
-                          }
-                          return alphanumComp(*a.id, *b.id) < 0;
-                      });
+    std::vector<LogEntryTexts::Entry>& members = texts.entries;
+    std::ranges::sort(members, [](const LogEntryTexts::Entry& a,
+                                  const LogEntryTexts::Entry& b) {
+        if (!a.id || !b.id)
+        {
+            return !a.id && b.id;
+        }
+        return alphanumComp(*a.id, *b.id) < 0;
+    });
     collection["Members@odata.count"] = members.size();
-    return collectionToText(std::move(collection), members);
+    return collectionToText(std::move(collection), texts);
 }
 
 inline void afterLogEntriesGetManagedObjectsAsText(
@@ -801,7 +825,7 @@ inline void afterLogEntriesGetManagedObjectsAsText(
                                          logEntryDescriptor, ec, msg);
         return;
     }
-    std::vector<LogEntryText> members;
+    LogEntryTexts members;
     bool entryOk = true;
     bool parsed = dbus::utility::forEachManagedObject(
         msg, [&](const sdbusplus::object_path& /*path*/,
@@ -812,7 +836,7 @@ inline void afterLogEntriesGetManagedObjectsAsText(
                                                logEntryDescriptor);
             if (entryOk && !entry.empty())
             {
-                members.emplace_back(logEntryToText(entry.front()));
+                addLogEntryText(members, entry.front());
             }
             return entryOk;
         });

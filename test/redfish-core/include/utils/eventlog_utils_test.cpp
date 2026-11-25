@@ -4,9 +4,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -38,10 +38,10 @@ std::string asTree(nlohmann::json::array_t entries)
 
 std::string asText(const nlohmann::json::array_t& entries)
 {
-    std::vector<LogEntryText> members;
+    LogEntryTexts members;
     for (const nlohmann::json& e : entries)
     {
-        members.emplace_back(logEntryToText(e));
+        addLogEntryText(members, e);
     }
     return logEntryCollectionToText(frame(), members);
 }
@@ -85,6 +85,19 @@ TEST(LogEntryCollectionToText, ManyEntriesAreSortedAndSameAsTree)
     for (const char* id : {"10", "2", "1", "100", "9", "2", "11", "3"})
     {
         entries.emplace_back(entry(id, std::string("Entry ") + id));
+    }
+    EXPECT_EQ(asText(entries), asTree(entries));
+}
+
+TEST(LogEntryCollectionToText, EntriesOverSeveralBlocksAreSameAsTree)
+{
+    nlohmann::json::array_t entries;
+    for (size_t i = 0; i < 600; i++)
+    {
+        // Ids out of order, ~1.3 KB each: about three 256 KiB blocks.
+        std::string id = std::to_string(((i * 7919) % 600) + 1);
+        entries.emplace_back(
+            entry(id, std::string(1200, static_cast<char>('a' + (i % 26)))));
     }
     EXPECT_EQ(asText(entries), asTree(entries));
 }
