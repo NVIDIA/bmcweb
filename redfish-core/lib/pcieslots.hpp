@@ -35,7 +35,7 @@ namespace redfish
 {
 
 using propertyTypes = std::variant<
-    int, std::string, uint32_t, bool,
+    int, std::string, uint32_t, uint64_t, bool,
     std::vector<std::tuple<std::string, std::string, std::string>>>;
 
 inline std::string dbusSlotTypesToRedfish(const std::string& slotType)
@@ -144,6 +144,10 @@ inline void fillProperties(
         else if (std::holds_alternative<bool>(val))
         {
             json[key] = std::get<bool>(val);
+        }
+        else if (std::holds_alternative<uint64_t>(val))
+        {
+            json[key] = std::get<uint64_t>(val);
         }
         else if (std::holds_alternative<uint32_t>(val))
         {
@@ -610,7 +614,12 @@ inline void updatePCIeSlots(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                 }
                 else if (propertyName == "Lanes")
                 {
-                    if (std::holds_alternative<uint32_t>(property.second))
+                    if (const auto* value =
+                            std::get_if<uint64_t>(&property.second))
+                    {
+                        dbusProperties.emplace(propertyName, *value);
+                    }
+                    else if (std::holds_alternative<uint32_t>(property.second))
                     {
                         const uint32_t* value =
                             std::get_if<uint32_t>(&property.second);
