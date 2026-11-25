@@ -160,5 +160,14 @@ TEST(PostCodeCollectionText, BackToTreeIsSameAsTree)
     EXPECT_EQ(collection(boots, true, true), collection(boots, false));
 }
 
+TEST(PostCodeCollectionText, ManyEntriesOverSeveralBlocksAreSameAsTree)
+{
+    // ~400 B per entry: 900 entries fill several 64 KiB blocks.
+    std::vector<Boot> boots{{1, postCodes(1700000000000000, 500), 0, 500},
+                            {2, postCodes(1600000000000000, 400), 0, 400}};
+    EXPECT_EQ(collection(boots, true), collection(boots, false));
+    EXPECT_EQ(collection(boots, true, true), collection(boots, false));
+}
+
 } // namespace
 } // namespace redfish

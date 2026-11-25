@@ -209,12 +209,12 @@ inline void postCodeTextToTree(crow::Response& res, PostCodeText* text)
     }
     text->active = false;
     nlohmann::json& members = res.jsonValue["Members"];
+    std::pair<std::optional<size_t>, std::string> cache;
     for (const eventlog_utils::LogEntryTexts::Entry& member :
          text->members.entries)
     {
         std::optional<nlohmann::json> entry = parseStringAsJson(
-            std::string_view(text->members.blocks[member.block])
-                .substr(member.begin, member.size));
+            eventlog_utils::logEntryText(text->members, member, cache));
         if (entry)
         {
             members.push_back(std::move(*entry));

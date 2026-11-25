@@ -29,6 +29,10 @@
 
 #include <asm-generic/errno.h>
 
+#ifdef HAVE_ZSTD
+#include <zstd.h>
+#endif
+
 #include <boost/asio/post.hpp>
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/status.hpp>
@@ -687,7 +691,7 @@ inline bool canWriteJsonText(const crow::Request& req,
 }
 
 // LogEntry texts, kept in a few large blocks (not one string each) so the
-// heap does not fragment
+// heap does not fragment; full blocks are compressed
 struct LogEntryTexts
 {
     struct Entry
@@ -698,9 +702,68 @@ struct LogEntryTexts
         size_t begin = 0;
         size_t size = 0;
     };
-    std::vector<std::string> blocks;
+    struct Block
+    {
+        std::string data;
+        size_t plainSize = 0; // set once the block is full
+        bool packed = false;
+    };
+    std::vector<Block> blocks;
     std::vector<Entry> entries;
 };
+
+inline void sealLogEntryBlock(LogEntryTexts& texts)
+{
+    if (texts.blocks.empty() || texts.blocks.back().plainSize != 0)
+    {
+        return;
+    }
+    LogEntryTexts::Block& block = texts.blocks.back();
+    block.plainSize = block.data.size();
+#ifdef HAVE_ZSTD
+    std::string packed(ZSTD_compressBound(block.data.size()), '\0');
+    size_t size = ZSTD_compress(packed.data(), packed.size(), block.data.data(),
+                                block.data.size(), 1);
+    if (ZSTD_isError(size) == 0)
+    {
+        packed.resize(size);
+        packed.shrink_to_fit();
+        block.data = std::move(packed);
+        block.packed = true;
+        return;
+    }
+#endif
+    block.data.shrink_to_fit();
+}
+
+inline std::string_view logEntryText(
+    const LogEntryTexts& texts, const LogEntryTexts::Entry& entry,
+    std::pair<std::optional<size_t>, std::string>& cache)
+{
+    const LogEntryTexts::Block& block = texts.blocks[entry.block];
+    if (!block.packed)
+    {
+        return std::string_view(block.data).substr(entry.begin, entry.size);
+    }
+#ifdef HAVE_ZSTD
+    if (cache.first != entry.block)
+    {
+        cache.second.resize(block.plainSize);
+        size_t size = ZSTD_decompress(cache.second.data(), cache.second.size(),
+                                      block.data.data(), block.data.size());
+        if (ZSTD_isError(size) != 0 || size != block.plainSize)
+        {
+            BMCWEB_LOG_CRITICAL("Unpacking a LogEntry block failed");
+            cache.first = std::nullopt;
+            return {};
+        }
+        cache.first = entry.block;
+    }
+    return std::string_view(cache.second).substr(entry.begin, entry.size);
+#else
+    return {};
+#endif
+}
 
 inline void addLogEntryText(LogEntryTexts& texts, const nlohmann::json& entry)
 {
@@ -718,13 +781,15 @@ inline void addLogEntryText(LogEntryTexts& texts, const nlohmann::json& entry)
         entry.dump(2, ' ', true, nlohmann::json::error_handler_t::replace);
     out.size = text.size() +
                (4 * static_cast<size_t>(std::ranges::count(text, '\n')));
-    constexpr size_t blockSize = size_t{256} * 1024;
-    if (texts.blocks.empty() ||
-        texts.blocks.back().capacity() - texts.blocks.back().size() < out.size)
+    constexpr size_t blockSize = size_t{64} * 1024;
+    if (texts.blocks.empty() || texts.blocks.back().plainSize != 0 ||
+        texts.blocks.back().data.capacity() - texts.blocks.back().data.size() <
+            out.size)
     {
-        texts.blocks.emplace_back().reserve(std::max(blockSize, out.size));
+        sealLogEntryBlock(texts);
+        texts.blocks.emplace_back().data.reserve(std::max(blockSize, out.size));
     }
-    std::string& block = texts.blocks.back();
+    std::string& block = texts.blocks.back().data;
     out.block = texts.blocks.size() - 1;
     out.begin = block.size();
     for (char c : text)
@@ -741,6 +806,7 @@ inline void addLogEntryText(LogEntryTexts& texts, const nlohmann::json& entry)
 inline std::string collectionToText(nlohmann::json::object_t&& collection,
                                     LogEntryTexts& texts)
 {
+    sealLogEntryBlock(texts);
     const std::vector<LogEntryTexts::Entry>& members = texts.entries;
     constexpr std::string_view placeholder = "\"@@Members@@\"";
     collection["Members"] = std::string("@@Members@@");
@@ -771,6 +837,7 @@ inline std::string collectionToText(nlohmann::json::object_t&& collection,
     {
         body += "[\n    ";
         bool first = true;
+        std::pair<std::optional<size_t>, std::string> cache;
         for (const LogEntryTexts::Entry& member : members)
         {
             if (!first)
@@ -778,10 +845,10 @@ inline std::string collectionToText(nlohmann::json::object_t&& collection,
                 body += ",\n    ";
             }
             first = false;
-            body.append(texts.blocks[member.block], member.begin, member.size);
+            body += logEntryText(texts, member, cache);
             if (--pending[member.block] == 0)
             {
-                std::string().swap(texts.blocks[member.block]);
+                std::string().swap(texts.blocks[member.block].data);
             }
         }
         body += "\n  ]";
