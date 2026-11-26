@@ -264,27 +264,46 @@ struct UtcZone
     }
 };
 
-static bool systemZoneIsUtc()
+static bool zoneFilesSayUtc()
 {
-    static const bool isUtc = [] {
-        // NOLINTNEXTLINE(concurrency-mt-unsafe)
-        if (std::getenv("TZ") != nullptr)
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    if (std::getenv("TZ") != nullptr)
+    {
+        return false;
+    }
+    for (const char* path : {"/etc/localtime", "/etc/timezone",
+                             "/var/db/zoneinfo", "/etc/sysconfig/clock"})
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::symlink_status(path, ec)))
         {
             return false;
         }
-        for (const char* path : {"/etc/localtime", "/etc/timezone",
-                                 "/var/db/zoneinfo", "/etc/sysconfig/clock"})
-        {
-            std::error_code ec;
-            if (std::filesystem::exists(
-                    std::filesystem::symlink_status(path, ec)))
-            {
-                return false;
-            }
-        }
-        return true;
-    }();
+    }
+    return true;
+}
+
+// The zone can change at runtime (TimeZoneName PATCH); recheck at most
+// once a second
+static bool systemZoneIsUtc()
+{
+    using std::chrono::steady_clock;
+    static steady_clock::time_point checkedAt;
+    static bool checked = false;
+    static bool isUtc = false;
+    steady_clock::time_point now = steady_clock::now();
+    if (!checked || now - checkedAt >= std::chrono::seconds(1))
+    {
+        isUtc = zoneFilesSayUtc();
+        checkedAt = now;
+        checked = true;
+    }
     return isUtc;
+}
+
+static bool isUtcName(std::string_view tzName)
+{
+    return tzName == "UTC" || tzName == "Etc/UTC";
 }
 
 static const std::chrono::time_zone* getTimeZone(std::string_view tzName = "")
@@ -371,7 +390,7 @@ std::string toISO8061ExtendedStr(
     const std::chrono::duration<IntType, Period> dur, std::string_view tzName)
 {
     static constexpr UtcZone utc;
-    if (tzName.empty() && systemZoneIsUtc())
+    if (isUtcName(tzName) || (tzName.empty() && systemZoneIsUtc()))
     {
         return toISO8061ExtendedStrIn(dur, &utc);
     }

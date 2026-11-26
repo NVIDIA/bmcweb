@@ -162,6 +162,29 @@ TEST(getDateTimeStdtime, TimezoneTests)
               "1970-01-01T00:00:00+02:00");
 }
 
+// "UTC" is formatted without the time zone database; "Etc/GMT" goes through
+// it. Both have offset 0, so the strings must be the same.
+TEST(GetDateTimeUtc, SameAsZoneDatabase)
+{
+    using time_point = std::chrono::system_clock::time_point;
+    for (uint64_t v :
+         {uint64_t{0}, uint64_t{1}, uint64_t{1638312095}, uint64_t{41638312095},
+          uint64_t{253402300799}, uint64_t{253402300800},
+          std::numeric_limits<uint64_t>::max()})
+    {
+        EXPECT_EQ(getDateTimeUint(v, "UTC"), getDateTimeUint(v, "Etc/GMT"));
+        EXPECT_EQ(getDateTimeUintMs(v, "UTC"), getDateTimeUintMs(v, "Etc/GMT"));
+        EXPECT_EQ(getDateTimeUintUs(v, "UTC"), getDateTimeUintUs(v, "Etc/GMT"));
+        EXPECT_EQ(getDateTimeUint(v, "Etc/UTC"), getDateTimeUint(v, "Etc/GMT"));
+    }
+    for (time_point t : {time_point::min(), time_point::max(), time_point{},
+                         time_point{std::chrono::seconds(1638312095)}})
+    {
+        EXPECT_EQ(getDateTimeStdtime(t, "UTC"),
+                  getDateTimeStdtime(t, "Etc/GMT"));
+    }
+}
+
 TEST(GetDateTimeUint, ConversionTests)
 {
     EXPECT_EQ(getDateTimeUint(uint64_t{1638312095}, "UTC"),
