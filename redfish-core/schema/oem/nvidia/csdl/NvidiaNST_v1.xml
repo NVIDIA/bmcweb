@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!---->
+<!--################################################################################                       -->
+<!--# Redfish OEM Schema:  NvidiaNST    v1.0.0                                                             -->
+<!--#                                                                                                      -->
+<!--# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.     -->
+<!--# SPDX-License-Identifier: Apache-2.0                                                                  -->
+<!--################################################################################                       -->
+<!---->
+<edmx:Edmx xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx" Version="4.0">
+  <edmx:Reference Uri="http://docs.oasis-open.org/odata/odata/v4.0/errata03/csd01/complete/vocabularies/Org.OData.Core.V1.xml">
+    <edmx:Include Namespace="Org.OData.Core.V1" Alias="OData"/>
+  </edmx:Reference>
+  <edmx:Reference Uri="http://docs.oasis-open.org/odata/odata/v4.0/errata03/csd01/complete/vocabularies/Org.OData.Capabilities.V1.xml">
+    <edmx:Include Namespace="Org.OData.Capabilities.V1" Alias="Capabilities"/>
+  </edmx:Reference>
+  <edmx:Reference Uri="http://redfish.dmtf.org/schemas/v1/RedfishExtensions_v1.xml">
+    <edmx:Include Namespace="RedfishExtensions.v1_0_0" Alias="Redfish"/>
+  </edmx:Reference>
+  <edmx:Reference Uri="http://redfish.dmtf.org/schemas/v1/Resource_v1.xml">
+    <edmx:Include Namespace="Resource"/>
+    <edmx:Include Namespace="Resource.v1_0_0"/>
+  </edmx:Reference>
+  <edmx:DataServices>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaNST">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <EntityType Name="NvidiaNST" BaseType="Resource.v1_0_0.Resource" Abstract="true">
+        <Annotation Term="OData.Description" String="NST streaming telemetry and actuation configuration of a Manager."/>
+        <Annotation Term="OData.LongDescription" String="This resource shall represent the NST streaming telemetry and actuation configuration of a Manager as defined by the NVIDIA Streaming Telemetry (NST) Protocol Specification, section `Streaming Telemetry Configuration`.  The properties `TelemetryEnabled`, `TelemetryEndpoint`, `ActuationEnabled`, `ActuationEndpoint` and `Ingress` are those of the specification."/>
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="Capabilities.InsertRestrictions">
+          <Record>
+            <PropertyValue Property="Insertable" Bool="false"/>
+          </Record>
+        </Annotation>
+        <Annotation Term="Capabilities.UpdateRestrictions">
+          <Record>
+            <PropertyValue Property="Updatable" Bool="true"/>
+            <Annotation Term="OData.Description" String="The configuration is changed by a PATCH on this resource and applies at run time."/>
+          </Record>
+        </Annotation>
+        <Annotation Term="Capabilities.DeleteRestrictions">
+          <Record>
+            <PropertyValue Property="Deletable" Bool="false"/>
+          </Record>
+        </Annotation>
+        <Annotation Term="Redfish.Uris">
+          <Collection>
+            <String>/redfish/v1/Managers/{ManagerId}/Oem/Nvidia/NST</String>
+          </Collection>
+        </Annotation>
+      </EntityType>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaNST.v1_0_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <Annotation Term="Redfish.Release" String="2026.4"/>
+      <EntityType Name="NvidiaNST" BaseType="NvidiaNST.NvidiaNST">
+        <Property Name="TelemetryEnabled" Type="Edm.Boolean" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/ReadWrite"/>
+          <Annotation Term="OData.Description" String="An indication of whether NST streaming telemetry is enabled on this Manager."/>
+          <Annotation Term="OData.LongDescription" String="This property shall indicate whether NST streaming telemetry is enabled.  Setting it to `true` while `TelemetryEndpoint` is empty shall be rejected."/>
+        </Property>
+        <Property Name="TelemetryEndpoint" Type="Edm.String">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/ReadWrite"/>
+          <Annotation Term="OData.Description" String="The telemetry destination as a URI, `udp://host:port` or `quic://host:port`."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the telemetry destination in the `udp://host:port` or `quic://host:port` form of the NVIDIA Streaming Telemetry (NST) Protocol Specification.  The scheme selects the out-of-system transport: `udp://` sends telemetry as datagrams; `quic://` opens one QUIC connection to the destination and supports telemetry datagrams and streams.  On a BMC the destination is the out-of-system NST Edge.  On an HMC or AMC only `udp://` applies and the destination is the in-system ingress of the BMC NST gateway, shown on the BMC as `Ingress.Telemetry`.  The host shall be an IP literal, an IPv6 literal in brackets, or a host name.  If the port is omitted on write, 9091 is used for `udp` and 9095 for `quic`.  An empty string shall indicate that no destination is configured.  On a BMC, while `ActuationEnabled` is `true` this property and `ActuationEndpoint` shall both use `quic://`; a PATCH that leaves actuation enabled with this property empty or using another scheme shall be rejected with `PropertyValueConflict`."/>
+        </Property>
+        <Property Name="ActuationEnabled" Type="Edm.Boolean" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/ReadWrite"/>
+          <Annotation Term="OData.Description" String="An indication of whether the NST actuation control channel is enabled on this Manager."/>
+          <Annotation Term="OData.LongDescription" String="This property shall indicate whether the NST actuation control channel is enabled.  On a BMC, enabling actuation requires `quic://` in both `TelemetryEndpoint` and `ActuationEndpoint`; a PATCH that leaves actuation enabled with either endpoint empty or using a scheme other than `quic://` shall be rejected with `PropertyValueConflict`.  When both endpoints identify the same host and port, telemetry and actuation share one bidirectional QUIC stream on one connection; when they differ, the BMC establishes separate QUIC connections for telemetry and for actuation.  The gateway accepts the in-system actuation connections of its HMCs and AMCs at `Ingress.Actuation`.  On an HMC or AMC, enabling actuation opens a TCP connection to `ActuationEndpoint`; the QUIC requirement applies only to the out-of-system connections of the BMC."/>
+        </Property>
+        <Property Name="ActuationEndpoint" Type="Edm.String">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/ReadWrite"/>
+          <Annotation Term="OData.Description" String="The actuation destination: on a BMC, `quic://host:port`, read/write; on an HMC or AMC, `tcp://host:port`, derived from `TelemetryEndpoint`, read-only."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the endpoint of the NST actuation control channel.  On a BMC it is read/write and shall contain the out-of-system actuation destination at NST Edge in the form `quic://host:port`; the host shall follow the rules of `TelemetryEndpoint`, a port omitted on write defaults to 9095, and an empty string shall indicate that no destination is configured.  While `ActuationEnabled` is `true` it shall use `quic://`, as shall `TelemetryEndpoint`: equal host and port means one shared bidirectional QUIC stream on one connection, a different host or port means separate QUIC connections for telemetry and for actuation.  On an HMC or AMC it is read-only and derived: the host and port of `TelemetryEndpoint` with the `tcp` scheme, the in-system actuation destination at the BMC NST gateway, equal to `Ingress.Actuation` on that BMC; it changes with `TelemetryEndpoint` and shall not be independently writable."/>
+        </Property>
+        <Property Name="Ingress" Type="NvidiaNST.v1_0_0.Ingress">
+          <Annotation Term="OData.Description" String="On a BMC, the in-system endpoints on which the NST gateway listens for its HMCs and AMCs.  Read-only."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain, on a BMC, the endpoints on which the NST gateway receives in-system telemetry and accepts in-system actuation connections, as the NVIDIA Streaming Telemetry (NST) Protocol Specification defines them.  Clients shall not configure them through PATCH.  Absent on an HMC or AMC."/>
+        </Property>
+      </EntityType>
+      <ComplexType Name="Ingress">
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="OData.Description" String="In-system listening endpoints of a BMC NST gateway."/>
+        <Annotation Term="OData.LongDescription" String="This type shall contain the endpoints on which a BMC NST gateway listens for its HMCs and AMCs.  Both members are read-only and configured by the platform."/>
+        <Property Name="Telemetry" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="Where the gateway listens for the telemetry of its HMCs and AMCs, `udp://host:port`."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the endpoint on which the NST gateway receives in-system telemetry, in the form `udp://host:port`: the BMC address on the link to its HMCs and AMCs (on VR NVL72 the `hmcusb0` Ethernet interface of the BMC Manager) and the listening port, the specification default 9091 unless the platform configures another.  The `TelemetryEndpoint` of every HMC and AMC behind this BMC shall equal this value."/>
+        </Property>
+        <Property Name="Actuation" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="Where the gateway accepts the actuation connections of its HMCs and AMCs, `tcp://host:port`."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the endpoint on which the NST gateway accepts in-system actuation connections, in the form `tcp://host:port`: the same host and port as `Telemetry`.  The `ActuationEndpoint` of every HMC and AMC behind this BMC shall equal this value."/>
+        </Property>
+      </ComplexType>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>

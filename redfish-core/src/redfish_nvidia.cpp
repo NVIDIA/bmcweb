@@ -38,6 +38,7 @@
 #include "nvidia_manager_eventlog.hpp"
 #include "nvidia_managers.hpp"
 #include "nvidia_memory_env_metrics.hpp"
+#include "nvidia_nst.hpp"
 #include "nvidia_switch_power_cap_mode.hpp"
 // Nvidia code starts here
 #include "nvidia_multipart_update.hpp"
@@ -125,6 +126,10 @@ void requestRoutesNvidia(crow::App& app)
     {
         requestRoutesEROTChassisManualBootMode(app);
     }
+
+    // NST streaming telemetry and actuation configuration; both Managers
+    // (BMC and HMC).
+    requestRoutesNvidiaNst(app);
 
     if constexpr (BMCWEB_NVIDIA_OEM_BF_PROPERTIES)
     {
