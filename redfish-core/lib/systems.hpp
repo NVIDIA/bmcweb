@@ -34,6 +34,7 @@
 #include "utils/bios_utils.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
+#include "utils/nvidia_console_utils.hpp"
 #include "utils/nvidia_platform_power_cycle_utils.hpp"
 #include "utils/nvidia_time_utils.hpp"
 #include "utils/pcie_util.hpp"
@@ -4115,6 +4116,7 @@ inline void processComputerSystemGet(
         asyncResp->res
             .jsonValue["SerialConsole"]["SSH"]["HotKeySequenceDisplay"] =
             "Press ~. to exit console";
+        nvidia_console_utils::getExitKeyDisplay(asyncResp);
     }
 
     if constexpr (BMCWEB_HOST_ETH_IFACE)
