@@ -40,6 +40,7 @@
 #include "nvidia_memory_env_metrics.hpp"
 #include "nvidia_multipart_update.hpp"
 #include "nvidia_nic_debug_token.hpp"
+#include "nvidia_nst.hpp"
 #include "nvidia_oem_chassis_astra.hpp"
 #include "nvidia_oem_chassis_recovery.hpp"
 #include "nvidia_oem_chassis_spi.hpp"
@@ -123,6 +124,10 @@ void requestRoutesNvidia(crow::App& app)
     {
         requestRoutesEROTChassisManualBootMode(app);
     }
+
+    // NST streaming telemetry and actuation configuration; both Managers
+    // (BMC and HMC).
+    requestRoutesNvidiaNst(app);
 
     if constexpr (BMCWEB_NVIDIA_OEM_BF_PROPERTIES)
     {

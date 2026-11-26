@@ -89,6 +89,7 @@ if get_option('nvidia-oem-properties').allowed()
         'NvidiaWorkloadPower_v1.xml',
         'NvidiaWriteProtectDomainCollection_v1.xml',
         'NvidiaWriteProtectDomain_v1.xml',
+        'NvidiaNST_v1.xml',
     ]
 
     foreach schema : schemas
