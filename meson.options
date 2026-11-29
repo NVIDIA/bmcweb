@@ -1323,6 +1323,15 @@ option(
 )
 
 option(
+    'redfish-leak-detector-graceful-shutdown',
+    type: 'feature',
+    value: 'enabled',
+    description: '''Allow GracefulShutdown in leak detector
+    CriticalReactionType and WarningReactionType PATCH requests.
+    Disable on platforms that do not support this reaction.''',
+)
+
+option(
     'systems-lastresettime',
     type: 'feature',
     value: 'enabled',

@@ -16,10 +16,13 @@
  */
 #pragma once
 
+#include "bmcweb_config.h"
+
 #include "app.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "generated/enums/leak_detector.hpp"
+#include "http_response.hpp"
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
 #include "utils/chassis_utils.hpp"
@@ -180,6 +183,26 @@ inline leak_detector::ReactionType translateReactionTypeString(
     }
     return leak_detector::ReactionType::Invalid;
 }
+
+namespace nvidia
+{
+inline bool validateLeakDetectorReactionType(
+    crow::Response& response, const std::string& reactionTypeString,
+    std::string_view propertyName)
+{
+    leak_detector::ReactionType reactionType =
+        translateReactionTypeString(reactionTypeString);
+    if (reactionType == leak_detector::ReactionType::Invalid ||
+        (!BMCWEB_REDFISH_LEAK_DETECTOR_GRACEFUL_SHUTDOWN &&
+         reactionType == leak_detector::ReactionType::GracefulShutdown))
+    {
+        messages::propertyValueNotInList(response, reactionTypeString,
+                                         propertyName);
+        return false;
+    }
+    return true;
+}
+} // namespace nvidia
 
 inline void afterGetValidLeakDetectorPathObject(
     const sdbusplus::message::object_path& leakDetectorPath,
@@ -834,34 +857,20 @@ inline void handleLeakDetectorPatch(
         return;
     }
 
-    // Validate criticalReactionType if provided
-    if (policyProperties.criticalReactionType)
+    if (policyProperties.criticalReactionType &&
+        !nvidia::validateLeakDetectorReactionType(
+            asyncResp->res, *policyProperties.criticalReactionType,
+            "CriticalReactionType"))
     {
-        leak_detector::ReactionType reactionType =
-            translateReactionTypeString(*policyProperties.criticalReactionType);
-
-        if (reactionType == leak_detector::ReactionType::Invalid)
-        {
-            messages::propertyValueNotInList(
-                asyncResp->res, *policyProperties.criticalReactionType,
-                "CriticalReactionType");
-            return;
-        }
+        return;
     }
 
-    // Validate warningReactionType if provided
-    if (policyProperties.warningReactionType)
+    if (policyProperties.warningReactionType &&
+        !nvidia::validateLeakDetectorReactionType(
+            asyncResp->res, *policyProperties.warningReactionType,
+            "WarningReactionType"))
     {
-        leak_detector::ReactionType reactionType =
-            translateReactionTypeString(*policyProperties.warningReactionType);
-
-        if (reactionType == leak_detector::ReactionType::Invalid)
-        {
-            messages::propertyValueNotInList(
-                asyncResp->res, *policyProperties.warningReactionType,
-                "WarningReactionType");
-            return;
-        }
+        return;
     }
 
     // Validate reactionDelaySeconds if provided

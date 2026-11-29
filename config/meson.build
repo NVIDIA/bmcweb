@@ -156,6 +156,7 @@ feature_options = [
     'redfish-fdr-log',
     'redfish-host-logger',
     'redfish-leak-detect',
+    'redfish-leak-detector-graceful-shutdown',
     'redfish-manager-event-log',
     'redfish-new-powersubsystem-thermalsubsystem',
     'redfish-oem-manager-fan-data',
