@@ -438,8 +438,8 @@ inline void doPowerSupplyGet(
 
     resource_utils::getResourceState(asyncResp, service, powerSupplyPath,
                                      ""_json_pointer);
-    resource_utils::getResourceHealth(asyncResp, service, powerSupplyPath,
-                                      ""_json_pointer);
+    redfish::nvidia_power_supply_utils::getNvidiaPowerSupplyHealth(
+        asyncResp, service, powerSupplyPath);
     getPowerSupplyAsset(asyncResp, service, powerSupplyPath);
     getPowerSupplyFirmwareVersion(asyncResp, service, powerSupplyPath);
     getPowerSupplyLocation(asyncResp, service, powerSupplyPath);

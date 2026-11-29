@@ -52,6 +52,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -571,9 +572,7 @@ inline void getProcessorFPGAPCIeInterface(
 }
 
 // TODO: move to oem
-// ProcessorMetrics Oem.Nvidia @odata.type. Callbacks complete in any order
-// and each publishes the type its properties need; never lower a version a
-// previous callback published, its properties stay in the response.
+// Sets Oem.Nvidia @odata.type, never lowering a version already published
 inline void setProcessorMetricsOemType(nlohmann::json& json,
                                        std::string_view type)
 {
@@ -1546,6 +1545,29 @@ inline void getMemorySpareChannelPresenceData(
         "com.nvidia.MemorySpareChannel", "MemorySpareChannelPresence");
 }
 
+// UptimeDuration is null unless the reading is a valid count of seconds
+inline void setUptimeDuration(nlohmann::json& uptime, double value,
+                              bool seconds)
+{
+    uptime = nullptr;
+    if (!seconds || !std::isfinite(value) || value < 0.0)
+    {
+        return;
+    }
+    const double nanoseconds = value * 1000.0 * 1000.0 * 1000.0;
+    if (nanoseconds >=
+        static_cast<double>(std::numeric_limits<uint64_t>::max()))
+    {
+        return;
+    }
+    std::optional<std::string> duration = time_utils::toDurationStringFromNano(
+        static_cast<uint64_t>(nanoseconds));
+    if (duration)
+    {
+        uptime = *duration;
+    }
+}
+
 // TODO: move to oem
 inline void getMetricValueSensorData(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp, const std::string& service,
@@ -1558,26 +1580,34 @@ inline void getMetricValueSensorData(
     // names are decoupled from the Redfish schema so that changes to sensor
     // naming in pldm or other providers do not affect the Redfish mockup or
     // schema compliance.
+    enum class Match
+    {
+        contains,
+        suffix
+    };
     struct MetricMapping
     {
         std::string_view sensorName;
         std::string_view redfishProperty;
+        Match match;
     };
-    // First match wins: the CPU uptime token contains the generic one.
     static constexpr std::array<MetricMapping, 5> metricMappings = {{
-        {"CpuUptime", "CPUUptime"},
-        {"PowerBRKAssertionTime", "PowerBrakeAssertionDuration"},
-        {"PageRetirementCount", "MemoryPageRetirementCount"},
-        {"TjMaxDramIndex", "TjMaxDramIndex"},
-        // Time since the processor's last reset; an FPGA publishes it as
-        // <processor>_Uptime in seconds.
-        {"Uptime", "UptimeDuration"},
+        {"CpuUptime", "CPUUptime", Match::contains},
+        {"PowerBRKAssertionTime", "PowerBrakeAssertionDuration",
+         Match::contains},
+        {"PageRetirementCount", "MemoryPageRetirementCount", Match::contains},
+        {"TjMaxDramIndex", "TjMaxDramIndex", Match::contains},
+        {"_Uptime", "UptimeDuration", Match::suffix},
     }};
 
     std::string_view redfishProperty;
     for (const auto& mapping : metricMappings)
     {
-        if (sensorName.find(mapping.sensorName) != std::string::npos)
+        const bool matched =
+            mapping.match == Match::suffix
+                ? sensorName.ends_with(mapping.sensorName)
+                : sensorName.find(mapping.sensorName) != std::string::npos;
+        if (matched)
         {
             redfishProperty = mapping.redfishProperty;
             break;
@@ -1621,44 +1651,29 @@ inline void getMetricValueSensorData(
                 messages::internalError(aResp->res);
                 return;
             }
-            if (!std::isfinite(*value))
+            nlohmann::json& json = aResp->res.jsonValue;
+            const bool accelerator =
+                deviceType == "xyz.openbmc_project.Inventory.Item.Accelerator";
+            const bool uptimeDuration = redfishProp == "UptimeDuration";
+            std::string_view oemType =
+                accelerator
+                    ? "#NvidiaProcessorMetrics.v1_5_0.NvidiaGPUProcessorMetrics"
+                    : "#NvidiaProcessorMetrics.v1_5_0.NvidiaProcessorMetrics";
+            if (uptimeDuration)
             {
-                // No reading yet (the backend publishes NaN): leave the
-                // property out rather than render a number from it.
-                BMCWEB_LOG_DEBUG("Metric.Value for {} has no reading",
-                                 redfishProp);
-                return;
+                oemType =
+                    "#NvidiaProcessorMetrics.v1_7_0.NvidiaProcessorMetrics";
             }
+            setProcessorMetricsOemType(json, oemType);
 
             const bool seconds =
                 unit != nullptr &&
                 *unit == "xyz.openbmc_project.Metric.Value.Unit.Seconds";
-            const bool uptimeDuration = redfishProp == "UptimeDuration";
-            if (uptimeDuration && !seconds)
-            {
-                // A duration property cannot carry a plain number.
-                BMCWEB_LOG_WARNING(
-                    "Metric.Value for {} is not in seconds, not rendered",
-                    redfishProp);
-                return;
-            }
-
-            nlohmann::json& json = aResp->res.jsonValue;
             if (uptimeDuration)
             {
-                // UptimeDuration was added in NvidiaProcessorMetrics v1_7_0.
-                setProcessorMetricsOemType(
-                    json,
-                    "#NvidiaProcessorMetrics.v1_7_0.NvidiaProcessorMetrics");
-            }
-            else
-            {
-                setProcessorMetricsOemType(
-                    json,
-                    deviceType ==
-                            "xyz.openbmc_project.Inventory.Item.Accelerator"
-                        ? "#NvidiaProcessorMetrics.v1_5_0.NvidiaGPUProcessorMetrics"
-                        : "#NvidiaProcessorMetrics.v1_5_0.NvidiaProcessorMetrics");
+                setUptimeDuration(json["Oem"]["Nvidia"][redfishProp], *value,
+                                  seconds);
+                return;
             }
 
             if (seconds)
@@ -3003,6 +3018,7 @@ inline void getSensorMetric(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                     {
                         return;
                     }
+                    std::vector<std::string> voltages;
                     for (const std::string& sensorPath : *data1)
                     {
                         std::vector<std::string> split;
@@ -3016,12 +3032,24 @@ inline void getSensorMetric(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
                                 "Got path that isn't long enough {}", objPath);
                             continue;
                         }
-                        const std::string& sensorType = split[4];
-                        if (sensorType == "voltage")
+                        if (split[4] == "voltage")
                         {
-                            getVoltageData(aResp, service, chassisId,
-                                           sensorPath);
+                            voltages.push_back(sensorPath);
                         }
+                    }
+                    // CoreVoltage is the _Voltage_0 sensor when there is one
+                    auto voltage0 = std::ranges::find_if(
+                        voltages, [](const std::string& sensorPath) {
+                            return sensorPath.ends_with("_Voltage_0");
+                        });
+                    if (voltage0 != voltages.end())
+                    {
+                        getVoltageData(aResp, service, chassisId, *voltage0);
+                        return;
+                    }
+                    for (const std::string& sensorPath : voltages)
+                    {
+                        getVoltageData(aResp, service, chassisId, sensorPath);
                     }
                 },
                 "xyz.openbmc_project.ObjectMapper",
@@ -3193,9 +3221,7 @@ inline void getProcessorMetricsData(
                 aResp->res.jsonValue["Id"] = "ProcessorMetrics";
                 aResp->res.jsonValue["Name"] =
                     processorId + " Processor Metrics";
-                // The device type belongs to the object: an accelerator stays
-                // one when a telemetry service that owns none of its inventory
-                // publishes an interface on it.
+                // The device type belongs to the object, not to one service
                 std::string deviceType =
                     "xyz.openbmc_project.Inventory.Item.Cpu";
                 for (const auto& [service, interfaces] : object)
@@ -3283,8 +3309,7 @@ inline void getProcessorMetricsData(
                 }
                 if constexpr (BMCWEB_NVIDIA_OEM_PROPERTIES)
                 {
-                    // The measured_by metrics belong to the object, not to one
-                    // of its services: read them once.
+                    // The measured_by metrics are read once per object
                     getMetricValueSensorMetric(aResp, path, deviceType);
                 }
                 return;
@@ -3297,8 +3322,7 @@ inline void getProcessorMetricsData(
         "/xyz/openbmc_project/object_mapper",
         "xyz.openbmc_project.ObjectMapper", "GetSubTree",
         "/xyz/openbmc_project/inventory", 0,
-        // The operating configuration may come from a telemetry service
-        // other than the inventory owner; list it so that service is read.
+        // OperatingConfig may come from a service other than the owner
         std::array<const char*, 4>{
             "xyz.openbmc_project.Inventory.Item.Accelerator",
             "xyz.openbmc_project.Inventory.Item.Cpu", "com.nvidia.GPMMetrics",

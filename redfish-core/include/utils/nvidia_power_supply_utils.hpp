@@ -24,6 +24,7 @@
 #include "logging.hpp"
 #include "str_utility.hpp"
 #include "utils/dbus_utils.hpp"
+#include "utils/resource_utils.hpp"
 
 #include <boost/container/flat_map.hpp>
 #include <boost/system/error_code.hpp>
@@ -49,10 +50,7 @@ inline void getValidPowerSupplyPath(
 namespace nvidia_power_supply_utils
 {
 
-// Fault indicators the backend may associate with a power supply. Each is a
-// state object with Health and Availability decorators. The worst available
-// one is folded into the resource Status; Health only worsens here, so the
-// order the asynchronous reads complete in does not matter.
+// Fault states associated with a power supply, folded into Status.Health
 constexpr std::array<std::string_view, 4> faultAssociations = {
     "over_current", "over_voltage", "under_voltage", "over_temperature"};
 
@@ -71,20 +69,20 @@ inline void afterPowerSupplyFaultProperties(
     const bool success = sdbusplus::unpackPropertiesNoThrow(
         dbus_utils::UnpackErrorPrinter(), properties, "Available", available,
         "Health", health);
-    // An unavailable sample is not a fault.
-    if (!success || health == nullptr || (available != nullptr && !*available))
+    // Only an available sample can report a fault.
+    if (!success || health == nullptr || available == nullptr || !*available)
     {
         return;
     }
-    nlohmann::json& status = asyncResp->res.jsonValue["Status"];
+    nlohmann::json& status = asyncResp->res.jsonValue["Status"]["Health"];
     if (health->ends_with(".Critical"))
     {
-        status["Health"] = resource::Health::Critical;
+        status = resource::Health::Critical;
     }
     else if (health->ends_with(".Warning") &&
-             status.value("Health", "") != "Critical")
+             status != resource::Health::Critical)
     {
-        status["Health"] = resource::Health::Warning;
+        status = resource::Health::Warning;
     }
 }
 
@@ -122,10 +120,6 @@ inline void afterPowerSupplyFaultEndpoints(
     }
 }
 
-/**
- * @brief Fold the fault indicators the backend associates with the power
- * supply into Status.Health
- */
 inline void getNvidiaPowerSupplyFaultHealth(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& path)
@@ -136,6 +130,27 @@ inline void getNvidiaPowerSupplyFaultHealth(
             std::format("{}/{}", path, association),
             std::bind_front(afterPowerSupplyFaultEndpoints, asyncResp));
     }
+}
+
+inline void afterPowerSupplyFunctional(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& path, const boost::system::error_code& ec,
+    bool functional)
+{
+    resource_utils::afterGetResourceHealth(
+        asyncResp, nlohmann::json::json_pointer(), ec, functional);
+    getNvidiaPowerSupplyFaultHealth(asyncResp, path);
+}
+
+// Status.Health from Functional, then worsened by the associated fault states
+inline void getNvidiaPowerSupplyHealth(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& service, const std::string& path)
+{
+    dbus::utility::getProperty<bool>(
+        service, path, "xyz.openbmc_project.State.Decorator.OperationalStatus",
+        "Functional",
+        std::bind_front(afterPowerSupplyFunctional, asyncResp, path));
 }
 
 /**
@@ -174,7 +189,6 @@ inline void getNvidiaPowerSupply(
     std::string powerSupplyMetricURI = powerSupplyURI;
     powerSupplyMetricURI += "/Metrics";
     asyncResp->res.jsonValue["Metrics"] = {{"@odata.id", powerSupplyMetricURI}};
-    getNvidiaPowerSupplyFaultHealth(asyncResp, path);
 }
 
 inline void handleNvidiaPowerSupplySensorProperties(
