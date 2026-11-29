@@ -28,6 +28,26 @@ enum class LPUActivityMonitorState{
     Halted,
 };
 
+enum class PStateType{
+    Invalid,
+    P0,
+    P1,
+    P2,
+    P3,
+    P4,
+    P5,
+    P6,
+    P7,
+    P8,
+    P9,
+    P10,
+    P11,
+    P12,
+    P13,
+    P14,
+    P15,
+};
+
 NLOHMANN_JSON_SERIALIZE_ENUM(PerformanceStateType, {
     {PerformanceStateType::Invalid, "Invalid"},
     {PerformanceStateType::Normal, "Normal"},
@@ -47,6 +67,26 @@ NLOHMANN_JSON_SERIALIZE_ENUM(LPUActivityMonitorState, {
     {LPUActivityMonitorState::Isolated, "Isolated"},
     {LPUActivityMonitorState::Active, "Active"},
     {LPUActivityMonitorState::Halted, "Halted"},
+});
+
+NLOHMANN_JSON_SERIALIZE_ENUM(PStateType, {
+    {PStateType::Invalid, "Invalid"},
+    {PStateType::P0, "P0"},
+    {PStateType::P1, "P1"},
+    {PStateType::P2, "P2"},
+    {PStateType::P3, "P3"},
+    {PStateType::P4, "P4"},
+    {PStateType::P5, "P5"},
+    {PStateType::P6, "P6"},
+    {PStateType::P7, "P7"},
+    {PStateType::P8, "P8"},
+    {PStateType::P9, "P9"},
+    {PStateType::P10, "P10"},
+    {PStateType::P11, "P11"},
+    {PStateType::P12, "P12"},
+    {PStateType::P13, "P13"},
+    {PStateType::P14, "P14"},
+    {PStateType::P15, "P15"},
 });
 
 }

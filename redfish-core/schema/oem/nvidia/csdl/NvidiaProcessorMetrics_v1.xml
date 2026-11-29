@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!---->
 <!--################################################################################                       -->
-<!--# Redfish OEM Schema:  NvidiaProcessorMetrics  v1.6.0                                                  -->
+<!--# Redfish OEM Schema:  NvidiaProcessorMetrics  v1.8.0                                                  -->
 <!--#                                                                                                      -->
 <!--# SPDX-FileCopyrightText: Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.-->
 <!--# SPDX-License-Identifier: Apache-2.0                                                                  -->
@@ -458,7 +458,7 @@
           <Annotation Term="OData.LongDescription" String="This property shall contain the ECC metrics for fpVxmTile register family."/>
         </Property>
       </ComplexType>
-      <ComplexType Name="NvidiaLPUProcessorMetrics">
+      <ComplexType Name="NvidiaLPUProcessorMetrics" BaseType="Resource.OemObject">
         <Property Name="SecdedMetrics" Type="NvidiaProcessorMetrics.v1_5_0.SecdedFamilyMetrics">
           <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
           <Annotation Term="OData.Description" String="The per-family single-error correction, double-error detection (SECDED) ECC metrics."/>
@@ -539,6 +539,48 @@
           <Annotation Term="OData.Description" String="The firmware runtime counter for this processor, where each tick represents one microsecond elapsed since the firmware started."/>
           <Annotation Term="OData.LongDescription" String="This property shall contain the firmware runtime counter for this processor, where each tick represents one microsecond elapsed since the firmware started.  The value increases while the firmware is running and provides a time reference for correlating firmware telemetry and events."/>
           <Annotation Term="Validation.Minimum" Int="0"/>
+        </Property>
+      </ComplexType>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaProcessorMetrics.v1_7_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <ComplexType Name="NvidiaProcessorMetrics" BaseType="NvidiaProcessorMetrics.v1_2_0.NvidiaProcessorMetrics">
+        <Property Name="UptimeDuration" Type="Edm.Duration">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The duration that the processor has been operating since the last processor reset."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the duration that the processor has been operating since the last processor reset.  For a processor that is reset as part of a system reset, this value shall represent the duration since the most recent system reset.  For a processor that can be reset independently, this value shall represent the duration since the most recent reset of the processor."/>
+        </Property>
+      </ComplexType>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaProcessorMetrics.v1_8_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <EnumType Name="PStateType">
+        <Member Name="P0">
+          <Annotation Term="OData.Description" String="Maximum GPU performance (P0)."/>
+        </Member>
+        <Member Name="P1"/>
+        <Member Name="P2"/>
+        <Member Name="P3"/>
+        <Member Name="P4"/>
+        <Member Name="P5"/>
+        <Member Name="P6"/>
+        <Member Name="P7"/>
+        <Member Name="P8"/>
+        <Member Name="P9"/>
+        <Member Name="P10"/>
+        <Member Name="P11"/>
+        <Member Name="P12"/>
+        <Member Name="P13"/>
+        <Member Name="P14"/>
+        <Member Name="P15">
+          <Annotation Term="OData.Description" String="Minimum GPU performance (P15)."/>
+        </Member>
+      </EnumType>
+      <ComplexType Name="NvidiaGPUProcessorMetrics" BaseType="NvidiaProcessorMetrics.v1_5_0.NvidiaGPUProcessorMetrics">
+        <Property Name="PState" Type="NvidiaProcessorMetrics.v1_8_0.PStateType">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The current performance state (P-state) of the GPU."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the current performance state of the GPU, from `P0` (maximum performance) to `P15` (minimum performance).  The value shall be null if the GPU driver is not loaded or the performance state could not be determined."/>
         </Property>
       </ComplexType>
     </Schema>
