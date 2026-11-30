@@ -122,6 +122,11 @@
  * gateway trusts for the listener are managed at
  * /redfish/v1/Managers/<id>/SecurityPolicy/TLS/Client/TrustedCertificates,
  * backed by the certificate manager's truststoreTlsClient store.
+ *
+ * With nvidia-nst-client-certificates enabled, the resource is
+ * NvidiaNST.v1_1_0 and links ClientCertificates: the certificate the
+ * gateway presents when NST Edge requires mutual TLS
+ * (nvidia_nst_client_certificates.hpp).
  */
 #pragma once
 
@@ -134,6 +139,7 @@
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "logging.hpp"
+#include "nvidia_nst_client_certificates.hpp"
 #include "nvidia_nst_manifest.hpp"
 #include "nvidia_nst_status.hpp"
 #include "query.hpp"
@@ -625,6 +631,13 @@ inline void renderSettings(nlohmann::json& json, const std::string& managerId,
                            const Settings& s)
 {
     json["@odata.type"] = "#NvidiaNST.v1_1_0.NvidiaNST";
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        // The link is there in both TLS postures: an empty collection is
+        // server authentication.
+        json["ClientCertificates"]["@odata.id"] =
+            nst_client_certificates::collectionUrl(managerId);
+    }
     json["@odata.id"] = boost::urls::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/NST", managerId);
     json["Id"] = "NST";
@@ -1214,24 +1227,39 @@ inline void handleNstPatch(App& app, const crow::Request& req,
     std::optional<bool> actuationEnabled;
     std::optional<std::string> actuationEndpoint;
     std::optional<nlohmann::json> ingress;
+    std::optional<nlohmann::json> clientCertificates;
     std::optional<nlohmann::json> sensorManifest;
     std::optional<nlohmann::json> knobManifest;
     // readJsonPatch rejects any property outside this list as
     // PropertyUnknown (400): the resource has specification properties only.
-    // Ingress and the two manifest links are listed so that a write of them
-    // is PropertyNotWritable, the reply for a known read-only property.
+    // Ingress, ClientCertificates and the two manifest links are listed so
+    // that a write of them is PropertyNotWritable, the reply for a known
+    // read-only property; certificate material is never a PATCH of this
+    // resource.
     if (!json_util::readJsonPatch(
             req, asyncResp->res, "TelemetryEnabled", telemetryEnabled,
             "TelemetryEndpoint", telemetryEndpoint, "ActuationEnabled",
             actuationEnabled, "ActuationEndpoint", actuationEndpoint, "Ingress",
-            ingress, "SensorManifest", sensorManifest, "KnobManifest",
-            knobManifest))
+            ingress, "ClientCertificates", clientCertificates, "SensorManifest",
+            sensorManifest, "KnobManifest", knobManifest))
     {
         return;
     }
     if (ingress)
     {
         messages::propertyNotWritable(asyncResp->res, "Ingress");
+        return;
+    }
+    if (clientCertificates)
+    {
+        if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+        {
+            messages::propertyNotWritable(asyncResp->res, "ClientCertificates");
+        }
+        else
+        {
+            messages::propertyUnknown(asyncResp->res, "ClientCertificates");
+        }
         return;
     }
     if (sensorManifest)
@@ -1348,6 +1376,10 @@ inline void requestRoutesNvidiaNst(App& app)
         requestRoutesSecurityPolicy(app,
                                     {.service = nvidia_nst::truststoreService,
                                      .path = nvidia_nst::truststorePath});
+    }
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        requestRoutesNvidiaNstClientCertificates(app);
     }
 }
 

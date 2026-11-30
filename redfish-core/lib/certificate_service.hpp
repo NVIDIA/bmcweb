@@ -798,6 +798,14 @@ inline void handleGenerateCSRAction(
         objectPath = certs::ldapObjectPath;
         service = certs::ldapServiceName;
     }
+    // NVIDIA code starts here
+    else if (std::optional<nvidia::nvidia_certs::Store> store =
+                 nvidia::nvidiaCsrTarget(certURI))
+    {
+        objectPath = store->path.str;
+        service = store->service;
+    }
+    // NVIDIA code ends here
     else
     {
         messages::actionParameterNotSupported(

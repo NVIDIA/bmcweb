@@ -38,8 +38,9 @@ without the NST telemetry settings object they are 404 too
 
 ## The configuration resource
 
-`@odata.type` `#NvidiaNST.v1_1_0.NvidiaNST`, schema
-`redfish-core/schema/oem/nvidia/csdl/NvidiaNST_v1.xml`.
+`@odata.type` `#NvidiaNST.v1_1_0.NvidiaNST` (the `ClientCertificates` link only
+when `nvidia-nst-client-certificates` is enabled, see "Client certificates"),
+schema `redfish-core/schema/oem/nvidia/csdl/NvidiaNST_v1.xml`.
 
 | Property            | Type    | Specification 15.1 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------- | ------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -448,12 +449,51 @@ with your `Name`); report through the five properties only. The order in which
 participants appear, answer or are listed by the mapper does not matter to the
 composition.
 
-The CSDL copy (`NvidiaNST_v1.xml`, the dgx/redfish!1755 file) declares the
-specification properties, `ActuationEndpoint` and the `Ingress` complex type
-among them, and is not changed by this change; `Status` is not declared there
-and is rendered by bmcweb as the one documented addition beyond the
-specification. The CSDL text describes separate connections for unequal
-endpoints; the equal-only rule above is the bmcweb restriction of this release.
+The CSDL copy (`NvidiaNST_v1.xml`) declares the specification properties,
+`ActuationEndpoint` and the `Ingress` complex type among them, and `Status`,
+declared in `NvidiaNST.v1_0_0` and inherited by `NvidiaNST.v1_1_0`, which adds
+`ClientCertificates` and the two manifest links. The CSDL text describes
+separate connections for unequal endpoints; the equal-only rule above is the
+bmcweb restriction of this release.
+
+## Client certificates
+
+With the meson option `nvidia-nst-client-certificates` (disabled by default;
+enabled on the BMC that hosts the NST gateway, never on an HMC, which the
+specification forbids to expose an NST client certificate collection), the
+resource links `ClientCertificates`: the certificate the NST gateway presents
+when NST Edge requires mutual TLS (NST specification, Certificate Management).
+The link is there in both TLS postures; an empty collection, the factory
+default, is server authentication. A PATCH that names `ClientCertificates` is
+`PropertyNotWritable`.
+
+- GET `/redfish/v1/Managers/<id>/Oem/Nvidia/NST/ClientCertificates`: the
+  `CertificateCollection`, `@Redfish.SupportedCertificates` `["PEM"]`, at most
+  one member.
+- POST to the collection with `CertificateString` and `CertificateType` `PEM`:
+  the member, with a `Location` header; 409 `ResourceAlreadyExists` when a
+  certificate is installed; 400 when it does not match the key the BMC holds.
+- GET `.../ClientCertificates/<n>`: the `Certificate` with issuer, subject,
+  validity and key usage; never the private key.
+- DELETE `.../ClientCertificates/<n>`: 204; the gateway reconnects without a
+  client certificate.
+
+The CertificateService actions take the collection and its member: `GenerateCSR`
+with `CertificateCollection` set to the collection makes the certificate manager
+generate the key on the BMC and returns `CSRString` (`KeyPairAlgorithm` `EC` or
+`RSA`, as for the other collections; the CA trust collection is refused as a CSR
+target); `ReplaceCertificate` with `CertificateUri` set to a member replaces it;
+`CertificateLocations` lists the member. The store is the certificate manager's
+client store `xyz.openbmc_project.Certs.Manager.Client.NstClient` at
+`/xyz/openbmc_project/certs/client/nstClient` (instance `nvidiaNstClient`),
+which keeps the certificate with its key and accepts an install only when the
+certificate matches that key. The gateway reads the store file and applies an
+install, replace or delete at once: it reconnects with the new certificate,
+without a service restart, as it does for a trust store change. Handlers in
+`redfish-core/lib/nvidia_nst_client_certificates.hpp`, the CertificateService
+mappings in `redfish-core/lib/nvidia_certificate_service.hpp`, tests in
+`test/redfish-core/lib/nvidia_nst_client_certificates_test.cpp` and
+`nvidia_certificate_service_test.cpp`.
 
 ## The manifest views
 

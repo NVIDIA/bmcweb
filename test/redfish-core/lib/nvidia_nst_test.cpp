@@ -272,6 +272,16 @@ TEST(NvidiaNstRender, ComposesUrisFromTypedSettings)
     nlohmann::json json;
     renderSettings(json, "HGX_BMC_0", s);
     EXPECT_EQ(json["@odata.type"], "#NvidiaNST.v1_1_0.NvidiaNST");
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        EXPECT_EQ(
+            json["ClientCertificates"]["@odata.id"],
+            "/redfish/v1/Managers/HGX_BMC_0/Oem/Nvidia/NST/ClientCertificates");
+    }
+    else
+    {
+        EXPECT_FALSE(json.contains("ClientCertificates"));
+    }
     EXPECT_EQ(json["@odata.id"],
               "/redfish/v1/Managers/HGX_BMC_0/Oem/Nvidia/NST");
     EXPECT_EQ(json["TelemetryEnabled"], true);
