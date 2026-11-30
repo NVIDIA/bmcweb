@@ -237,27 +237,65 @@ inline void handleClearNonVolatileVariablesSubtree(
         });
 }
 
-inline void clearVariables(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
-                           const SecureSelector secure,
-                           const bool requestToClear)
+/**
+ * @brief Clears NonVolatile variables if SatMC is present.
+ *
+ * @param[in] aResp           Shared pointer for generating response message.
+ * @param[in] secure          The secure state selector.
+ * @param[in] requestToClear  The requested Clear value.
+ * @param[in] ec              The error code from D-Bus call.
+ * @param[in] subTreePaths    The MapperGetSubTreePaths result from D-Bus.
+ */
+inline void clearVariablesIfSatMCPresent(
+    const std::shared_ptr<bmcweb::AsyncResp>& aResp,
+    const SecureSelector secure, const bool requestToClear,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetSubTreePathsResponse& subTreePaths)
 {
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR(
+            "DBUS getSubTreePaths error getting SatelliteController: {}", ec);
+        messages::internalError(aResp->res);
+        return;
+    }
+
+    if (subTreePaths.empty())
+    {
+        BMCWEB_LOG_DEBUG("SatMC not found, skip clearing NonVolatile variables");
+        return;
+    }
+
     dbus::utility::getSubTree(
         "/xyz/openbmc_project/control", 0,
         std::array<std::string_view, 1>{
             "xyz.openbmc_project.Control.Boot.ClearNonVolatileVariables"},
         [aResp, secure, requestToClear](
-            const boost::system::error_code& ec,
+            const boost::system::error_code& ec2,
             const dbus::utility::MapperGetSubTreeResponse& subtree) {
-            if (ec)
+            if (ec2)
             {
                 // No state sensors attached.
                 messages::internalError(aResp->res);
                 return;
             }
 
+            BMCWEB_LOG_DEBUG("SatMC found, clearing NonVolatile variables");
             handleClearNonVolatileVariablesSubtree(aResp, secure,
                                                    requestToClear, subtree);
         });
+}
+
+inline void clearVariables(const std::shared_ptr<bmcweb::AsyncResp>& aResp,
+                           const SecureSelector secure,
+                           const bool requestToClear)
+{
+    constexpr std::array<std::string_view, 1> satMCInterfaces = {
+        "xyz.openbmc_project.Configuration.SatelliteController"};
+    dbus::utility::getSubTreePaths(
+        "/xyz/openbmc_project/inventory", 0, satMCInterfaces,
+        std::bind_front(clearVariablesIfSatMCPresent, aResp, secure,
+                        requestToClear));
 
     dbus::utility::setProperty(
         "xyz.openbmc_project.Settings",
