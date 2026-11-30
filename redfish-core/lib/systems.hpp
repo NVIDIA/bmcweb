@@ -4718,6 +4718,13 @@ inline void handleComputerSystemPatch(
         return;
     }
 
+    if (!nvidia_systems_utils::isServicePatchAllowed(
+            req, asyncResp, patchParams.sshServiceEnabled,
+            patchParams.ipmiHostInterfaceServiceEnabled))
+    {
+        return;
+    }
+
     auto reqCopy = std::make_shared<crow::Request>(req.copy());
     systems_utils::getComputerSystemIndex(
         asyncResp, systemName,

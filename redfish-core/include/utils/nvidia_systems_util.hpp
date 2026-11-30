@@ -1,5 +1,6 @@
 #pragma once
 #include "dbus_utility.hpp"
+#include "privileges.hpp"
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
 #include "utils/nvidia_time_utils.hpp"
@@ -345,6 +346,23 @@ inline std::string decodeSystemdName(const std::string& input)
     decoded = std::regex_replace(decoded, std::regex("_2d"), "-");
 
     return decoded;
+}
+
+inline bool isServicePatchAllowed(
+    const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::optional<bool>& sshServiceEnabled,
+    const std::optional<bool>& ipmiHostInterfaceServiceEnabled)
+{
+    bool serviceChangeRequested = sshServiceEnabled.has_value() ||
+                                  ipmiHostInterfaceServiceEnabled.has_value();
+    if (!serviceChangeRequested || req.session == nullptr ||
+        getUserPrivileges(*req.session).isSupersetOf({"ConfigureManager"}))
+    {
+        return true;
+    }
+    messages::insufficientPrivilege(asyncResp->res);
+    return false;
 }
 
 // Helper function to handle individual service state changes
