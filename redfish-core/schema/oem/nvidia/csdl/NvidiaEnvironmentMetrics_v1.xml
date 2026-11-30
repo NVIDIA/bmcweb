@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!---->
 <!--################################################################################                       -->
-<!--# Redfish OEM Schema:  NvidiaEnvironmentMetrics  v1.4.0                                                -->
+<!--# Redfish OEM Schema:  NvidiaEnvironmentMetrics  v1.5.0                                                -->
 <!--#                                                                                                      -->
 <!--# SPDX-FileCopyrightText: Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.-->
 <!--# SPDX-License-Identifier: Apache-2.0                                                                  -->
@@ -181,6 +181,23 @@
           <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
           <Annotation Term="OData.Description" String="The GPU's view of the Switch power limit (W)."/>
           <Annotation Term="OData.LongDescription" String="This property shall contain the GPU's view of the Switch power limit, in watt units.  This value informs the GPU of the Switch power limit for the Power Steering use case."/>
+          <Annotation Term="Measures.Unit" String="W"/>
+        </Property>
+      </ComplexType>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaEnvironmentMetrics.v1_5_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <ComplexType Name="NvidiaEnvironmentMetrics" BaseType="NvidiaEnvironmentMetrics.v1_4_0.NvidiaEnvironmentMetrics">
+        <Property Name="GPURecommendedBasePowerWatts" Type="Edm.Decimal">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The GPU's recommended base power (W)."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the GPU base power recommended by the GPU for optimized TCO, in watt units.  This value corresponds to the SetPoint property within the GPUBasePowerWatts property, is derived from the GPU's effective headroom across the CPU and switch power domains, and is advisory; it does not itself constrain GPU power."/>
+          <Annotation Term="Measures.Unit" String="W"/>
+        </Property>
+        <Property Name="GPURecommendedPowerLimitWatts" Type="Edm.Decimal">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The GPU's recommended total power limit (W)."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the total GPU power limit recommended by the GPU for optimized TCO, in watt units.  This value corresponds to the SetPoint property within the PowerLimitWatts property, is derived from the GPU's effective headroom across the CPU and switch power domains, and is advisory; it does not itself constrain GPU power."/>
           <Annotation Term="Measures.Unit" String="W"/>
         </Property>
       </ComplexType>

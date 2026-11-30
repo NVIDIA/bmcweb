@@ -2555,6 +2555,99 @@ inline void getGpuCopySwitchPowerLimitPath(
         });
 }
 
+inline void getGpuComputedPowerLimitValue(
+    const std::shared_ptr<bmcweb::AsyncResp>& aResp, const std::string& path,
+    const std::string& propertyName)
+{
+    dbus::utility::getDbusObject(
+        path, std::array<std::string_view, 0>{},
+        [aResp, path,
+         propertyName](const boost::system::error_code& errorno,
+                       const dbus::utility::MapperGetObject& objInfo) {
+            if (errorno)
+            {
+                BMCWEB_LOG_ERROR("ObjectMapper::GetObject call failed: {}",
+                                 errorno);
+                messages::internalError(aResp->res);
+                return;
+            }
+
+            for (const auto& element : objInfo)
+            {
+                for (const auto& interface : element.second)
+                {
+                    if (interface != "xyz.openbmc_project.Control.Power.Cap")
+                    {
+                        continue;
+                    }
+                    dbus::utility::getAllProperties(
+                        element.first, path, interface,
+                        [aResp, propertyName](
+                            const boost::system::error_code& errorno2,
+                            const dbus::utility::DBusPropertiesMap&
+                                propertiesList) {
+                            if (errorno2)
+                            {
+                                BMCWEB_LOG_ERROR(
+                                    "ObjectMapper::GetObject call failed:{}",
+                                    errorno2);
+                                messages::internalError(aResp->res);
+                                return;
+                            }
+                            for (const auto& property : propertiesList)
+                            {
+                                if (property.first != "PowerCap")
+                                {
+                                    continue;
+                                }
+                                const uint32_t* data =
+                                    std::get_if<uint32_t>(&property.second);
+                                if (data == nullptr)
+                                {
+                                    BMCWEB_LOG_ERROR(
+                                        "PowerCap property not of type uint32_t");
+                                    messages::internalError(aResp->res);
+                                    return;
+                                }
+                                nlohmann::json& oem =
+                                    aResp->res.jsonValue["Oem"]["Nvidia"];
+                                oem["@odata.type"] =
+                                    "#NvidiaEnvironmentMetrics.v1_5_0.NvidiaEnvironmentMetrics";
+                                oem[propertyName] = *data;
+                            }
+                        });
+                }
+            }
+        });
+}
+
+inline void getGpuComputedPowerLimits(
+    const std::shared_ptr<bmcweb::AsyncResp>& aResp, const std::string& objPath)
+{
+    dbus::utility::getAssociationEndPoints(
+        objPath + "/computed_power_limits",
+        [aResp](const boost::system::error_code& e,
+                const dbus::utility::MapperEndPoints& endpoints) {
+            if (e)
+            {
+                BMCWEB_LOG_DEBUG("Failed to get computed power limits: {}",
+                                 e.message());
+                return;
+            }
+            for (const auto& path : endpoints)
+            {
+                std::string propertyName =
+                    sdbusplus::message::object_path(path).filename();
+                if (propertyName != "GPURecommendedPowerLimitWatts" &&
+                    propertyName != "GPURecommendedBasePowerWatts")
+                {
+                    continue;
+                }
+                getGpuComputedPowerLimitValue(aResp, path, propertyName);
+            }
+        });
+}
+
 inline void getBasePowerLimitValues(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& service, const std::string& path,
@@ -2825,7 +2918,7 @@ inline void getProcessorEnvironmentMetricsData(
                                      "/EnvironmentMetrics/Actions/Oem/NvidiaEnvironmentMetrics.ResetEDPp"}};
                             aResp->res
                                 .jsonValue["Oem"]["Nvidia"]["@odata.type"] =
-                                "#NvidiaEnvironmentMetrics.v1_2_0.NvidiaEnvironmentMetrics";
+                                "#NvidiaEnvironmentMetrics.v1_5_0.NvidiaEnvironmentMetrics";
                         }
 
                         if (std::find(interfaces.begin(), interfaces.end(),
@@ -2851,7 +2944,7 @@ inline void getProcessorEnvironmentMetricsData(
                             getPowerLimitPersistency(aResp, service, path);
                             aResp->res
                                 .jsonValue["Oem"]["Nvidia"]["@odata.type"] =
-                                "#NvidiaEnvironmentMetrics.v1_4_0.NvidiaEnvironmentMetrics";
+                                "#NvidiaEnvironmentMetrics.v1_5_0.NvidiaEnvironmentMetrics";
                         }
 
                         if (std::find(interfaces.begin(), interfaces.end(),
@@ -2866,6 +2959,7 @@ inline void getProcessorEnvironmentMetricsData(
                                                         processorId);
                             getGpuCopySwitchPowerLimitPath(aResp, path,
                                                            processorId);
+                            getGpuComputedPowerLimits(aResp, path);
                         }
                     }
 
