@@ -117,6 +117,14 @@ inline std::optional<std::string_view> getPhysicalContext(
     {
         return "Board";
     }
+    // Module hot-swap controller temperatures; Entity Manager configures the
+    // controllers with PhysicalContext VoltageRegulator.
+    if (sensorName.starts_with(lpuModulePrefix) &&
+        sensorName.find("_HSC_") != std::string_view::npos &&
+        sensorName.find("_Temp_") != std::string_view::npos)
+    {
+        return "VoltageRegulator";
+    }
     return std::nullopt;
 }
 
