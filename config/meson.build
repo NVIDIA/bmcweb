@@ -136,6 +136,7 @@ feature_options = [
     'nvidia-port-lldp-defaults',
     'nvidia-host-management-network-access',
     'manager-usb-ports',
+    'nvidia-nst-client-certificates',
     'nvidia-nst-security-policy',
     'patch-ssh',
     'platform-metrics',

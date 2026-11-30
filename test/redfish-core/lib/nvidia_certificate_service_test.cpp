@@ -46,6 +46,22 @@ TEST(NvidiaCertificateLocations, TlsClientTrustStoreMember)
     }
 }
 
+TEST(NvidiaCertificateLocations, NstClientStoreMember)
+{
+    std::optional<boost::urls::url> url = certificateUrl(
+        sdbusplus::message::object_path(nstClientObjectPath), "1");
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        ASSERT_TRUE(url.has_value());
+        EXPECT_EQ(url->buffer(), "/redfish/v1/Managers/" + manager +
+                                     "/Oem/Nvidia/NST/ClientCertificates/1");
+    }
+    else
+    {
+        EXPECT_FALSE(url.has_value());
+    }
+}
+
 TEST(NvidiaCertificateLocations, OtherStoresAreNotNvidiaStores)
 {
     EXPECT_FALSE(
@@ -79,6 +95,56 @@ TEST(NvidiaReplaceCertificate, TrustedCertificateMember)
     {
         EXPECT_FALSE(store.has_value());
     }
+}
+
+TEST(NvidiaReplaceCertificate, NstClientCertificateMember)
+{
+    std::string id;
+    std::optional<Store> store =
+        replaceTarget(parse("/redfish/v1/Managers/" + manager +
+                            "/Oem/Nvidia/NST/ClientCertificates/1"),
+                      id);
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        ASSERT_TRUE(store.has_value());
+        EXPECT_EQ(id, "1");
+        EXPECT_EQ(store->service, nstClientServiceName);
+        EXPECT_EQ(store->path.str, nstClientObjectPath);
+    }
+    else
+    {
+        EXPECT_FALSE(store.has_value());
+    }
+}
+
+// GenerateCSR targets the NST client certificates (the key is generated and
+// kept on the BMC), never the CA trust collection.
+TEST(NvidiaGenerateCsr, NstClientCertificatesOnly)
+{
+    std::optional<Store> client = nvidiaCsrTarget(
+        "/redfish/v1/Managers/" + manager +
+        "/Oem/Nvidia/NST/ClientCertificates");
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        ASSERT_TRUE(client.has_value());
+        EXPECT_EQ(client->service, nstClientServiceName);
+        EXPECT_EQ(client->path.str, nstClientObjectPath);
+    }
+    else
+    {
+        EXPECT_FALSE(client.has_value());
+    }
+    EXPECT_FALSE(
+        nvidiaCsrTarget("/redfish/v1/Managers/" + manager +
+                        "/SecurityPolicy/TLS/Client/TrustedCertificates")
+            .has_value());
+    EXPECT_FALSE(nvidiaCsrTarget("/redfish/v1/Managers/" + manager +
+                                 "/Oem/Nvidia/NST/ClientCertificates/1")
+                     .has_value()); // a member, not the collection
+    EXPECT_FALSE(nvidiaCsrTarget("/redfish/v1/Managers/not_this_manager/Oem/"
+                                 "Nvidia/NST/ClientCertificates")
+                     .has_value());
+    EXPECT_FALSE(nvidiaCsrTarget("%%not a uri").has_value());
 }
 
 TEST(NvidiaReplaceCertificate, OtherUrisAreNotNvidiaMembers)

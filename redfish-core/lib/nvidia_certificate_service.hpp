@@ -9,8 +9,11 @@
 #include "http/utility.hpp"
 #include "nvidia_error_messages.hpp"
 
+#include <boost/system/result.hpp>
 #include <boost/url/format.hpp>
+#include <boost/url/parse.hpp>
 #include <boost/url/url.hpp>
+#include <boost/url/url_view.hpp>
 #include <boost/url/url_view_base.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
@@ -30,6 +33,14 @@ constexpr const char* tlsClientTrustServiceName =
     "xyz.openbmc_project.Certs.Manager.Authority.TruststoreTlsClient";
 constexpr const char* tlsClientTrustObjectPath =
     "/xyz/openbmc_project/certs/authority/truststoreTlsClient";
+
+// The certificate manager's NST client store: the certificate, with its key,
+// the NST gateway presents when NST Edge requires mutual TLS
+// (Managers/<id>/Oem/Nvidia/NST/ClientCertificates).
+constexpr const char* nstClientServiceName =
+    "xyz.openbmc_project.Certs.Manager.Client.NstClient";
+constexpr const char* nstClientObjectPath =
+    "/xyz/openbmc_project/certs/client/nstClient";
 
 /** A certificate manager store behind an NVIDIA-added certificate URI. */
 struct Store
@@ -53,6 +64,15 @@ inline std::optional<boost::urls::url> certificateUrl(
         {
             return boost::urls::format(
                 "/redfish/v1/Managers/{}/SecurityPolicy/TLS/Client/TrustedCertificates/{}",
+                BMCWEB_REDFISH_MANAGER_URI_NAME, certId);
+        }
+    }
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        if (parent == sdbusplus::message::object_path(nstClientObjectPath))
+        {
+            return boost::urls::format(
+                "/redfish/v1/Managers/{}/Oem/Nvidia/NST/ClientCertificates/{}",
                 BMCWEB_REDFISH_MANAGER_URI_NAME, certId);
         }
     }
@@ -80,9 +100,58 @@ inline std::optional<Store> replaceTarget(const boost::urls::url_view_base& url,
                 "Trusted Certificate"};
         }
     }
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        if (crow::utility::readUrlSegments(
+                url, "redfish", "v1", "Managers",
+                BMCWEB_REDFISH_MANAGER_URI_NAME, "Oem", "Nvidia", "NST",
+                "ClientCertificates", std::ref(id)))
+        {
+            return Store{nstClientServiceName,
+                         sdbusplus::message::object_path(nstClientObjectPath),
+                         "NST Client Certificate"};
+        }
+    }
+    return std::nullopt;
+}
+
+/**
+ * The store behind a GenerateCSR CertificateCollection that names an
+ * NVIDIA-added collection whose store generates and keeps the private key:
+ * the NST client certificates. The CA trust collection is no CSR target.
+ * nullopt for any other URI.
+ */
+inline std::optional<Store> csrTarget(const boost::urls::url_view_base& url)
+{
+    if constexpr (BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES)
+    {
+        if (crow::utility::readUrlSegments(
+                url, "redfish", "v1", "Managers",
+                BMCWEB_REDFISH_MANAGER_URI_NAME, "Oem", "Nvidia", "NST",
+                "ClientCertificates"))
+        {
+            return Store{nstClientServiceName,
+                         sdbusplus::message::object_path(nstClientObjectPath),
+                         "NST Client Certificate"};
+        }
+    }
     return std::nullopt;
 }
 } // namespace nvidia_certs
+
+/** csrTarget for the CertificateCollection URI a GenerateCSR request names
+ *  (a string, as the action reads it); a URI that does not parse is none. */
+inline std::optional<nvidia_certs::Store> nvidiaCsrTarget(
+    std::string_view certificateCollection)
+{
+    boost::system::result<boost::urls::url_view> url =
+        boost::urls::parse_relative_ref(certificateCollection);
+    if (!url)
+    {
+        return std::nullopt;
+    }
+    return nvidia_certs::csrTarget(*url);
+}
 
 inline bool handleNvidiaCertError(
     const std::string_view dbusErrorName, const std::string& certificate,

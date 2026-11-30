@@ -226,6 +226,17 @@ option(
                     /redfish/v1/Managers/<redfish-manager-uri-name>/SecurityPolicy''',
 )
 
+# BMCWEB_NVIDIA_NST_CLIENT_CERTIFICATES
+option(
+    'nvidia-nst-client-certificates',
+    type: 'feature',
+    value: 'disabled',
+    description: '''Enable the NST client certificates: the certificate the
+                    NST gateway presents when NST Edge requires mutual TLS.
+                    Paths are under
+                    /redfish/v1/Managers/<redfish-manager-uri-name>/Oem/Nvidia/NST/ClientCertificates''',
+)
+
 # BMCWEB_REDFISH_MANAGER_URI_NAME
 option(
     'redfish-manager-uri-name',

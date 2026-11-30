@@ -74,6 +74,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/nvidia_log_services_test.cpp',
     'redfish-core/lib/nvidia_memory_hbm_test.cpp',
     'redfish-core/lib/nvidia_multipart_update_test.cpp',
+    'redfish-core/lib/nvidia_nst_client_certificates_test.cpp',
     'redfish-core/lib/nvidia_nst_manifest_test.cpp',
     'redfish-core/lib/nvidia_nst_status_test.cpp',
     'redfish-core/lib/nvidia_nst_test.cpp',
