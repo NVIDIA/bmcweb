@@ -611,29 +611,42 @@ inline void setActiveFirmwareImage(
         });
 }
 
+inline void handleSetDateTimeError(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& datetime, const sdbusplus::message_t& msg)
+{
+    const sd_bus_error* dbusError = msg.get_error();
+    if (dbusError != nullptr)
+    {
+        std::string_view errorName(dbusError->name);
+        if (errorName == "org.freedesktop.timedate1.AutomaticTimeSyncEnabled")
+        {
+            BMCWEB_LOG_DEBUG("Setting conflict");
+            messages::propertyValueConflict(
+                asyncResp->res, "DateTime",
+                "Managers/NetworkProtocol/NTPProcotolEnabled");
+            return;
+        }
+        if (errorName == "org.freedesktop.DBus.Error.InvalidArgs")
+        {
+            messages::propertyValueOutOfRange(asyncResp->res, datetime,
+                                              "DateTime");
+            return;
+        }
+    }
+    messages::internalError(asyncResp->res);
+}
+
 inline void afterSetDateTime(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const boost::system::error_code& ec, const sdbusplus::message_t& msg)
+    const std::string& datetime, const boost::system::error_code& ec,
+    const sdbusplus::message_t& msg)
 {
     if (ec)
     {
         BMCWEB_LOG_DEBUG("Failed to set elapsed time. DBUS response error {}",
                          ec);
-        const sd_bus_error* dbusError = msg.get_error();
-        if (dbusError != nullptr)
-        {
-            std::string_view errorName(dbusError->name);
-            if (errorName ==
-                "org.freedesktop.timedate1.AutomaticTimeSyncEnabled")
-            {
-                BMCWEB_LOG_DEBUG("Setting conflict");
-                messages::propertyValueConflict(
-                    asyncResp->res, "DateTime",
-                    "Managers/NetworkProtocol/NTPProcotolEnabled");
-                return;
-            }
-        }
-        messages::internalError(asyncResp->res);
+        handleSetDateTimeError(asyncResp, datetime, msg);
         return;
     }
     asyncResp->res.result(boost::beast::http::status::no_content);
@@ -662,9 +675,9 @@ inline void setDateTime(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     bool relative = false;
     bool interactive = false;
     dbus::utility::async_method_call(
-        [asyncResp](const boost::system::error_code& ec,
-                    const sdbusplus::message_t& msg) {
-            afterSetDateTime(asyncResp, ec, msg);
+        [asyncResp, datetime](const boost::system::error_code& ec,
+                              const sdbusplus::message_t& msg) {
+            afterSetDateTime(asyncResp, datetime, ec, msg);
         },
         "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
         "org.freedesktop.timedate1", "SetTime", us->count(), relative,
