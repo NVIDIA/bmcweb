@@ -306,6 +306,14 @@ inline void getCertificateList(
                         "/redfish/v1/Managers/{}/Truststore/Certificates/{}",
                         BMCWEB_REDFISH_MANAGER_URI_NAME, certId);
                 }
+                // NVIDIA code starts here
+                else if (std::optional<boost::urls::url> nvidiaUrl =
+                             nvidia::nvidia_certs::certificateUrl(
+                                 objPath.parent_path(), certId))
+                {
+                    certURL = *nvidiaUrl;
+                }
+                // NVIDIA code ends here
                 else
                 {
                     continue;
@@ -613,6 +621,15 @@ inline void handleReplaceCertificateAction(
         name = "TrustStore certificate";
         service = certs::authorityServiceName;
     }
+    // NVIDIA code starts here
+    else if (std::optional<nvidia::nvidia_certs::Store> store =
+                 nvidia::nvidia_certs::replaceTarget(*parsedUrl, id))
+    {
+        objectPath = store->path / id;
+        name = store->name;
+        service = store->service;
+    }
+    // NVIDIA code ends here
     else
     {
         messages::actionParameterNotSupported(asyncResp->res, "CertificateUri",
