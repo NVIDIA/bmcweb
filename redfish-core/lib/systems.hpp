@@ -4357,6 +4357,12 @@ inline void handleComputerSystemPatch(
         return;
     }
 
+    if (!nvidia_systems_utils::isServicePatchAllowed(
+            req, asyncResp, sshServiceEnabled, ipmiHostInterfaceServiceEnabled))
+    {
+        return;
+    }
+
     if constexpr (BMCWEB_ENABLE_IST_MODE)
     {
         // Update istMode
