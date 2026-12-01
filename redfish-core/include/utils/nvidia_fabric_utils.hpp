@@ -37,12 +37,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 namespace redfish
@@ -50,6 +52,274 @@ namespace redfish
 
 namespace nvidia_fabric_utils
 {
+
+struct SwitchResetBackend
+{
+    std::string service;
+    bool isAsync;
+};
+
+/**
+ * @brief Select the first reset service, preferring ResetAsync on that
+ *        service. ResetAsync also needs Control.Reset for ResetType.
+ *        Do not fall back to another service if that interface is missing.
+ */
+inline std::optional<SwitchResetBackend> getSwitchResetBackend(
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+        serviceMap)
+{
+    for (const auto& [serviceName, interfaceList] : serviceMap)
+    {
+        const bool hasProcessorReset =
+            std::ranges::find(interfaceList,
+                              "xyz.openbmc_project.Control.Processor.Reset") !=
+            interfaceList.end();
+        const bool hasResetAsync =
+            std::ranges::find(interfaceList,
+                              "xyz.openbmc_project.Control.ResetAsync") !=
+            interfaceList.end();
+        const bool hasResetType =
+            std::ranges::find(interfaceList,
+                              "xyz.openbmc_project.Control.Reset") !=
+            interfaceList.end();
+        if (hasResetAsync)
+        {
+            if (!hasResetType)
+            {
+                // Preserve first-match behavior by stopping at this service
+                // even if a later service can handle the reset.
+                return std::nullopt;
+            }
+            return SwitchResetBackend{serviceName, true};
+        }
+        if (hasProcessorReset)
+        {
+            return SwitchResetBackend{serviceName, false};
+        }
+    }
+    return std::nullopt;
+}
+
+inline void populateSwitchResetAction(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& switchURI,
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+        serviceMap)
+{
+    if (!getSwitchResetBackend(serviceMap))
+    {
+        return;
+    }
+    asyncResp->res.jsonValue["Actions"]["#Switch.Reset"] = {
+        {"target", switchURI + "/Actions/Switch.Reset"},
+        {"ResetType@Redfish.AllowableValues", {"ForceRestart"}}};
+}
+
+inline std::string getNVSwitchResetType(const std::string& processorType)
+{
+    if (processorType ==
+        "xyz.openbmc_project.Control.Processor.Reset.ResetTypes.ForceOff")
+    {
+        return "ForceOff";
+    }
+    if (processorType ==
+        "xyz.openbmc_project.Control.Processor.Reset.ResetTypes.ForceOn")
+    {
+        return "ForceOn";
+    }
+    if (processorType ==
+        "xyz.openbmc_project.Control.Processor.Reset.ResetTypes.ForceRestart")
+    {
+        return "ForceRestart";
+    }
+    if (processorType ==
+        "xyz.openbmc_project.Control.Processor.Reset.ResetTypes.GracefulRestart")
+    {
+        return "GracefulRestart";
+    }
+    if (processorType ==
+        "xyz.openbmc_project.Control.Processor.Reset.ResetTypes.GracefulShutdown")
+    {
+        return "GracefulShutdown";
+    }
+    // Unknown or others
+    return "";
+}
+
+inline std::string getSwitchResetType(const std::string& resetType)
+{
+    if (resetType == "xyz.openbmc_project.Control.Reset.ResetTypes.ForceOff")
+    {
+        return "ForceOff";
+    }
+    if (resetType == "xyz.openbmc_project.Control.Reset.ResetTypes.ForceOn")
+    {
+        return "ForceOn";
+    }
+    if (resetType ==
+        "xyz.openbmc_project.Control.Reset.ResetTypes.ForceRestart")
+    {
+        return "ForceRestart";
+    }
+    if (resetType ==
+        "xyz.openbmc_project.Control.Reset.ResetTypes.GracefulRestart")
+    {
+        return "GracefulRestart";
+    }
+    if (resetType ==
+        "xyz.openbmc_project.Control.Reset.ResetTypes.GracefulShutdown")
+    {
+        return "GracefulShutdown";
+    }
+    // Unknown or others
+    return "";
+}
+
+inline void handleAsyncSwitchResetResult(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp, const std::string& status,
+    [[maybe_unused]] const int* retValue)
+{
+    if (status == nvidia_async_operation_utils::asyncStatusValueSuccess)
+    {
+        BMCWEB_LOG_DEBUG("Switch Reset Succeeded");
+        messages::success(resp->res);
+        return;
+    }
+    BMCWEB_LOG_ERROR("Switch reset error {}", status);
+    messages::internalError(resp->res);
+}
+
+inline void handleSyncSwitchResetResult(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp, const std::string& switchId,
+    boost::system::error_code ec, const int retValue)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Error: {}", ec);
+        messages::internalError(resp->res);
+        return;
+    }
+    if (retValue != 0)
+    {
+        BMCWEB_LOG_ERROR("{}", retValue);
+        messages::internalError(resp->res);
+        return;
+    }
+    BMCWEB_LOG_DEBUG("Switch:{} Reset Succeeded", switchId);
+    messages::success(resp->res);
+}
+
+inline void postSwitchResetAsync(const std::shared_ptr<bmcweb::AsyncResp>& resp,
+                                 const std::string& conName,
+                                 const std::string& objectPath)
+{
+    BMCWEB_LOG_DEBUG("Performing Post using Async Method Call");
+    nvidia_async_operation_utils::doGenericCallAsyncAndGatherResult<int>(
+        resp, std::chrono::seconds(60), conName, objectPath,
+        "xyz.openbmc_project.Control.ResetAsync", "Reset",
+        std::bind_front(handleAsyncSwitchResetResult, resp));
+}
+
+inline void postSwitchResetSync(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp, const std::string& switchId,
+    const std::string& conName, const std::string& objectPath)
+{
+    BMCWEB_LOG_DEBUG("Performing Post using Sync Method Call");
+    dbus::utility::async_method_call(
+        [resp, switchId](boost::system::error_code ec, const int retValue) {
+            handleSyncSwitchResetResult(resp, switchId, ec, retValue);
+        },
+        conName, objectPath, "xyz.openbmc_project.Control.Processor.Reset",
+        "Reset");
+}
+
+inline void handleSwitchResetType(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& resetType, const std::string& conName,
+    const std::string& objectPath, const boost::system::error_code& ec,
+    const std::string& property)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("DBus response, error for ResetType ");
+        BMCWEB_LOG_ERROR("{}", ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+    const std::string switchResetType = getSwitchResetType(property);
+    if (switchResetType.empty() || switchResetType != resetType)
+    {
+        BMCWEB_LOG_DEBUG("Property Value Incorrect {} while allowed is {}",
+                         resetType, switchResetType);
+        messages::actionParameterNotSupported(resp->res, "ResetType",
+                                              resetType);
+        return;
+    }
+    postSwitchResetAsync(resp, conName, objectPath);
+}
+
+inline void handleNVSwitchResetType(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp,
+    const std::string& resetType, const std::string& switchId,
+    const std::string& conName, const std::string& objectPath,
+    const boost::system::error_code& ec, const std::string& property)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("DBus response, error for ResetType ");
+        BMCWEB_LOG_ERROR("{}", ec.message());
+        messages::internalError(resp->res);
+        return;
+    }
+    const std::string switchResetType = getNVSwitchResetType(property);
+    if (switchResetType.empty() || switchResetType != resetType)
+    {
+        BMCWEB_LOG_DEBUG("Property Value Incorrect {} while allowed is {}",
+                         resetType, switchResetType);
+        messages::actionParameterNotSupported(resp->res, "ResetType",
+                                              resetType);
+        return;
+    }
+    postSwitchResetSync(resp, switchId, conName, objectPath);
+}
+
+inline void postReset(
+    const std::shared_ptr<bmcweb::AsyncResp>& resp, const std::string& switchId,
+    const std::string& objectPath, const std::string& resetType,
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+        serviceMap)
+{
+    const std::optional<nvidia_fabric_utils::SwitchResetBackend> backend =
+        nvidia_fabric_utils::getSwitchResetBackend(serviceMap);
+    if (!backend)
+    {
+        // Same condition that hides the action on GET: unsupported, not an
+        // internal error.
+        BMCWEB_LOG_WARNING(
+            "Switch.Reset not supported: {} has no usable reset interface",
+            switchId);
+        messages::actionNotSupported(resp->res, "Switch.Reset");
+        return;
+    }
+
+    const std::string& conName = backend->service;
+    if (backend->isAsync)
+    {
+        dbus::utility::getProperty<std::string>(
+            conName, objectPath, "xyz.openbmc_project.Control.Reset",
+            "ResetType",
+            std::bind_front(handleSwitchResetType, resp, resetType, conName,
+                            objectPath));
+    }
+    else
+    {
+        dbus::utility::getProperty<std::string>(
+            conName, objectPath, "xyz.openbmc_project.Control.Processor.Reset",
+            "ResetType",
+            std::bind_front(handleNVSwitchResetType, resp, resetType, switchId,
+                            conName, objectPath));
+    }
+}
 
 /**
  * Handle the PATCH operation of the L1 Power Mode Boolean Property. Do basic
