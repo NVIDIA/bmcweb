@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright OpenBMC Authors
+#include "bmcweb_config.h"
+
 #include "async_resp.hpp"
+#include "authentication.hpp"
+#include "dbus_privileges.hpp"
+#include "dbus_utility.hpp"
 #include "http/http2_connection.hpp"
 #include "http/http_body_limits.hpp"
 #include "http/http_connection.hpp"
@@ -8,6 +13,9 @@
 #include "http/http_response.hpp"
 #include "http_connect_types.hpp"
 #include "multipart_parser.hpp"
+#include "nvidia_persistent_data.hpp"
+#include "routing/baserule.hpp"
+#include "sessions.hpp"
 #include "test_stream.hpp"
 
 #include <nghttp2/nghttp2.h>
@@ -23,6 +31,7 @@
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/status.hpp>
 #include <boost/beast/http/verb.hpp>
+#include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 namespace crow
@@ -484,10 +494,15 @@ void appendHttp2Frame(std::string& output, uint8_t type, uint8_t flags,
     output.append(payload);
 }
 
-std::string makeHttp2StreamingRequest(std::string_view path)
+std::string makeHttp2StreamingRequest(
+    std::string_view path, uint32_t streamId = 1, bool includePreface = true)
 {
-    std::string request = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-    appendHttp2Frame(request, NGHTTP2_SETTINGS, NGHTTP2_FLAG_NONE, 0, {});
+    std::string request;
+    if (includePreface)
+    {
+        request = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+        appendHttp2Frame(request, NGHTTP2_SETTINGS, NGHTTP2_FLAG_NONE, 0, {});
+    }
 
     std::string headers;
     headers.push_back(static_cast<char>(0x83)); // :method POST
@@ -499,9 +514,9 @@ std::string makeHttp2StreamingRequest(std::string_view path)
     headers.push_back(static_cast<char>(0x04)); // :path, literal
     headers.push_back(static_cast<char>(path.size()));
     headers.append(path);
-    appendHttp2Frame(request, NGHTTP2_HEADERS, NGHTTP2_FLAG_END_HEADERS, 1,
-                     headers);
-    appendHttp2Frame(request, NGHTTP2_DATA, NGHTTP2_FLAG_END_STREAM, 1,
+    appendHttp2Frame(request, NGHTTP2_HEADERS, NGHTTP2_FLAG_END_HEADERS,
+                     streamId, headers);
+    appendHttp2Frame(request, NGHTTP2_DATA, NGHTTP2_FLAG_END_STREAM, streamId,
                      "multipart-body");
     return request;
 }
@@ -531,6 +546,185 @@ struct Http2AcceptStreamHandler
 
     size_t handleCount = 0;
 };
+
+class MtlsTestRule : public BaseRule
+{
+  public:
+    MtlsTestRule() : BaseRule("/mtls-test") {}
+    void validate() override {}
+    void handle(Request& /*req*/,
+                const std::shared_ptr<bmcweb::AsyncResp>& /*asyncResp*/,
+                const std::vector<std::string>& /*params*/) override
+    {}
+};
+
+struct Http2MtlsHandler : Http2AcceptStreamHandler
+{
+    void handle(const std::shared_ptr<Request>& req,
+                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+    {
+        ASSERT_NE(req->mtlsGuard, nullptr);
+        ASSERT_NE(req->session, nullptr);
+        EXPECT_EQ(req->session, req->mtlsGuard->session());
+        if (authentication::isOnAllowlist(req->url().path(), req->method()))
+        {
+            handleCount++;
+            return;
+        }
+        // Normal routes validate privileges after their body is received.
+        // Hold both streams at the GetUserInfo callback boundary, as if
+        // their D-Bus replies have not arrived yet.
+        validations.emplace_back([req, asyncResp, this]() {
+            dbus::utility::DBusPropertiesMap userInfo = {
+                {"UserPrivilege", std::string("priv-admin")},
+                {"RemoteUser", false},
+                {"UserPasswordExpired", false},
+                {"UserGroups", std::vector<std::string>{"redfish"}},
+                {"UserEnabled", true},
+                {"UserLockedForFailedAttempt", false}};
+            EXPECT_TRUE(
+                afterGetUserInfoValidate(*req, asyncResp, rule, userInfo));
+            EXPECT_EQ(req->session, req->mtlsGuard->session());
+            handleCount++;
+        });
+    }
+
+    void resolveUserInfo()
+    {
+        auto callbacks = std::move(validations);
+        for (auto& callback : callbacks)
+        {
+            callback();
+        }
+    }
+
+    MtlsTestRule rule;
+    std::vector<std::move_only_function<void()>> validations;
+};
+
+class Http2MtlsConnection : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        if constexpr (!BMCWEB_MUTUAL_TLS_AUTH)
+        {
+            GTEST_SKIP() << "Requires mutual-tls-auth=enabled";
+        }
+        savedAuth = store.getAuthMethodsConfig();
+        savedTls = persistent_data::nvidia::getConfig().isTLSAuthEnabled();
+        store.getAuthMethodsConfig().tls = true;
+        persistent_data::nvidia::getConfig().fromJson(
+            {{"tls_auth_enabled", true}});
+        before = store.getAllUniqueIds().size();
+        refsBefore = store.mtlsRefCounts.size();
+    }
+
+    void TearDown() override
+    {
+        if constexpr (!BMCWEB_MUTUAL_TLS_AUTH)
+        {
+            return;
+        }
+        store.getAuthMethodsConfig() = savedAuth;
+        persistent_data::nvidia::getConfig().fromJson(
+            {{"tls_auth_enabled", savedTls}});
+    }
+
+    using MtlsConnection = HTTP2Connection<TestStream, Http2MtlsHandler>;
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    persistent_data::AuthConfigMethods savedAuth;
+    bool savedTls = false;
+    size_t before = 0;
+    size_t refsBefore = 0;
+    boost::asio::io_context io;
+    boost::asio::ssl::context sslCtx{boost::asio::ssl::context::tls_server};
+    std::function<std::string()> date = []() { return "TestTime"; };
+
+    std::shared_ptr<MtlsConnection> connect(Http2MtlsHandler& handler,
+                                            TestStream& client)
+    {
+        TestStream server(io);
+        server.connect(client);
+        auto guard = persistent_data::SessionStore::createMtlsGuard(
+            "user", boost::asio::ip::address_v4::loopback());
+        auto conn = std::make_shared<MtlsConnection>(
+            boost::asio::ssl::stream<TestStream>(std::move(server), sslCtx),
+            &handler, date, HttpType::HTTP, std::move(guard),
+            boost::asio::ip::address_v4::loopback());
+        conn->start();
+        return conn;
+    }
+
+    void send(TestStream& client, std::string_view path, uint32_t streamId = 1)
+    {
+        auto request = makeHttp2StreamingRequest(path, streamId, streamId == 1);
+        boost::asio::write(client, boost::asio::buffer(request));
+        io.restart();
+        io.poll();
+    }
+
+    void close(std::shared_ptr<MtlsConnection>& conn)
+    {
+        conn->close();
+        conn.reset();
+        io.restart();
+        io.poll();
+    }
+};
+
+TEST_F(Http2MtlsConnection, ConcurrentStreamsShareUntilLastConnectionCloses)
+{
+    Http2MtlsHandler handlerA;
+    Http2MtlsHandler handlerB;
+    TestStream clientA(io);
+    TestStream clientB(io);
+    auto connA = connect(handlerA, clientA);
+    auto connB = connect(handlerB, clientB);
+    constexpr std::string_view path = "/redfish/v1/Systems/system";
+    send(clientA, path);
+    send(clientA, path, 3);
+    send(clientB, path);
+    ASSERT_EQ(handlerA.validations.size(), 2U);
+    ASSERT_EQ(handlerB.validations.size(), 1U);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    EXPECT_EQ(store.mtlsRefCounts.size(), refsBefore);
+
+    handlerA.resolveUserInfo();
+    handlerB.resolveUserInfo();
+    io.restart();
+    io.poll();
+    EXPECT_EQ(handlerA.handleCount, 2U);
+    EXPECT_EQ(handlerB.handleCount, 1U);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+    ASSERT_EQ(store.mtlsRefCounts.size(), refsBefore + 1);
+    // Two connections, not three streams, own the listed session.
+    for (const auto& [token, count] : store.mtlsRefCounts)
+    {
+        EXPECT_EQ(count, 2U);
+    }
+
+    close(connA);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+    close(connB);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    EXPECT_EQ(store.mtlsRefCounts.size(), refsBefore);
+}
+
+TEST_F(Http2MtlsConnection, AllowlistedRequestsNeverRegisterSession)
+{
+    Http2MtlsHandler handler;
+    TestStream client(io);
+    auto conn = connect(handler, client);
+    send(client, "/redfish/v1/SessionService/Sessions");
+    EXPECT_TRUE(handler.validations.empty());
+    EXPECT_EQ(handler.handleCount, 1U);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    EXPECT_EQ(store.mtlsRefCounts.size(), refsBefore);
+    close(conn);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}
 
 // POST with no Content-Length and a DATA frame of bodySize bytes that does
 // not set END_STREAM, like a pre-auth client streaming an endless body.

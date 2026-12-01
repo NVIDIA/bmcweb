@@ -168,6 +168,15 @@ inline bool afterGetUserInfoValidate(
         return false;
     }
 
+    // The account exists, is enabled and not locked: only now does an mTLS
+    // connection get a listed session. Every earlier failure returned above
+    // without one. Safe to repeat: registration happens once per connection.
+    if (req.mtlsGuard != nullptr &&
+        req.session->sessionType == persistent_data::SessionType::MutualTLS)
+    {
+        req.session = req.mtlsGuard->registerSession();
+    }
+
     if (!isUserPrivileged(req, asyncResp, rule))
     {
         // User is not privileged

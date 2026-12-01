@@ -9,5 +9,6 @@
 
 #include <memory>
 
-std::shared_ptr<persistent_data::UserSession> verifyMtlsUser(
+// Returns a guard owning the mTLS session, or nullptr if the peer is refused.
+std::shared_ptr<persistent_data::MtlsSessionGuard> verifyMtlsUser(
     const boost::asio::ip::address& clientIp, OpenSSLSSL& ssl);

@@ -8,6 +8,7 @@
 #include "sessions.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -30,6 +31,21 @@ using ::testing::IsNull;
 using ::testing::NotNull;
 
 static const OpenSSLTestMemory osslInit;
+
+namespace
+{
+// Pretend only "user" and "upnuser" exist as local accounts.
+struct MtlsUserHookInstaller
+{
+    MtlsUserHookInstaller()
+    {
+        mtlsUserExistsHook() = [](std::string_view u) {
+            return u == "user" || u == "upnuser";
+        };
+    }
+};
+const MtlsUserHookInstaller hookInstaller;
+} // namespace
 
 namespace
 {
@@ -161,10 +177,10 @@ void verifyMtlsCert(std::string_view keyUsage)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, NotNull());
-    EXPECT_THAT(session->username, "user");
+    ASSERT_THAT(guard, NotNull());
+    EXPECT_THAT(guard->session()->username, "user");
 }
 
 TEST(MutualTLS, GoodCert)
@@ -191,9 +207,9 @@ TEST(MutualTLS, MissingCert)
         return;
     }
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, IsNull());
+    ASSERT_THAT(guard, IsNull());
 }
 
 TEST(GetCommonNameFromCert, EmptyCommonName)
@@ -313,9 +329,9 @@ TEST(MutualTLS, CertificateWithoutClientAuthPurpose)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, IsNull());
+    ASSERT_THAT(guard, IsNull());
 }
 
 TEST(MutualTLS, UPNValidCertSuccess)
@@ -342,11 +358,12 @@ TEST(MutualTLS, UPNValidCertSuccess)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, NotNull());
-    EXPECT_THAT(session->username, "user");
-    EXPECT_THAT(session->sessionType, persistent_data::SessionType::MutualTLS);
+    ASSERT_THAT(guard, NotNull());
+    EXPECT_THAT(guard->session()->username, "user");
+    EXPECT_THAT(guard->session()->sessionType,
+                persistent_data::SessionType::MutualTLS);
 }
 
 TEST(MutualTLS, UPNDomainMismatchRejectsAuth)
@@ -373,9 +390,9 @@ TEST(MutualTLS, UPNDomainMismatchRejectsAuth)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, IsNull());
+    ASSERT_THAT(guard, IsNull());
 }
 
 TEST(MutualTLS, CommonNameModeReturnsCommonName)
@@ -402,10 +419,10 @@ TEST(MutualTLS, CommonNameModeReturnsCommonName)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, NotNull());
-    EXPECT_THAT(session->username, "user");
+    ASSERT_THAT(guard, NotNull());
+    EXPECT_THAT(guard->session()->username, "user");
 }
 
 TEST(MutualTLS, InvalidModeRejectsAuth)
@@ -431,9 +448,9 @@ TEST(MutualTLS, InvalidModeRejectsAuth)
     }
 
     boost::asio::ip::address ip;
-    std::shared_ptr<persistent_data::UserSession> session =
+    std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
         verifyMtlsUser(ip, *serverSsl);
-    ASSERT_THAT(session, IsNull());
+    ASSERT_THAT(guard, IsNull());
 }
 
 TEST(GetUPNFromCert, UPNWithMultipleAtSymbols)
@@ -478,3 +495,107 @@ TEST(GetUPNFromCert, FirstUPNInvalidSecondValid)
     EXPECT_THAT(upn, "second");
 }
 } // namespace
+
+TEST(MutualTLS, UnknownUserCreatesNoSession)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    store.getAuthMethodsConfig().tls = true;
+    store.getAuthMethodsConfig().mTLSCommonNameParsingMode =
+        persistent_data::MTLSCommonNameParseMode::CommonName;
+    size_t before = store.getAllUniqueIds().size();
+
+    OpenSSLX509 x509;
+    x509.setSubjectName("ghost");
+    x509.addExt(NID_key_usage, "digitalSignature, keyAgreement");
+    x509.addExt(NID_ext_key_usage, "clientAuth");
+
+    std::optional<OpenSSLSSL> serverSsl;
+    mtlsHandshake(&x509, serverSsl);
+    ASSERT_TRUE(serverSsl);
+    if (!serverSsl)
+    {
+        return;
+    }
+    boost::asio::ip::address ip;
+    EXPECT_THAT(verifyMtlsUser(ip, *serverSsl), IsNull());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}
+
+TEST(MutualTLS, UnregisteredGuardLeavesNoSession)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    boost::asio::ip::address ip = boost::asio::ip::make_address("10.9.9.8");
+    size_t before = store.getAllUniqueIds().size();
+    {
+        std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
+            persistent_data::SessionStore::createMtlsGuard("user", ip);
+        ASSERT_THAT(guard, NotNull());
+        EXPECT_FALSE(guard->isRegistered());
+        // A refused login, or a close before the first request resolves,
+        // never lists a session.
+        EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    }
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}
+
+TEST(MutualTLS, SameUserAndIpReusesSessionUntilLastRelease)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    boost::asio::ip::address ip = boost::asio::ip::make_address("10.1.2.3");
+    size_t before = store.getAllUniqueIds().size();
+
+    std::shared_ptr<persistent_data::MtlsSessionGuard> a =
+        persistent_data::SessionStore::createMtlsGuard("user", ip);
+    std::shared_ptr<persistent_data::MtlsSessionGuard> b =
+        persistent_data::SessionStore::createMtlsGuard("user", ip);
+    ASSERT_THAT(a, NotNull());
+    ASSERT_THAT(b, NotNull());
+    EXPECT_NE(a, b);
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+
+    a->registerSession();
+    b->registerSession();
+    EXPECT_EQ(a->session(), b->session());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+
+    // Registering again is a no-op, so it takes no extra reference.
+    const std::shared_ptr<persistent_data::UserSession> shared = a->session();
+    a->registerSession();
+    EXPECT_EQ(a->session(), shared);
+
+    // Different IP gets its own session.
+    std::shared_ptr<persistent_data::MtlsSessionGuard> c =
+        persistent_data::SessionStore::createMtlsGuard(
+            "user", boost::asio::ip::make_address("10.1.2.4"));
+    ASSERT_THAT(c, NotNull());
+    c->registerSession();
+    EXPECT_NE(a->session(), c->session());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 2);
+
+    a.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 2);
+    b.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+    c.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}
+
+TEST(MutualTLS, GuardReleasesRegisteredSessionOnDestruction)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    boost::asio::ip::address ip = boost::asio::ip::make_address("10.9.9.9");
+    size_t before = store.getAllUniqueIds().size();
+    {
+        std::shared_ptr<persistent_data::MtlsSessionGuard> guard =
+            persistent_data::SessionStore::createMtlsGuard("user", ip);
+        ASSERT_THAT(guard, NotNull());
+        guard->registerSession();
+        EXPECT_TRUE(guard->isRegistered());
+        EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+    }
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}

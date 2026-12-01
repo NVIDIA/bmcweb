@@ -7,6 +7,10 @@
 #include "routing/baserule.hpp"
 #include "sessions.hpp"
 
+#include <boost/asio/ip/address.hpp>
+#include <boost/system/errc.hpp>
+
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -234,6 +238,151 @@ TEST(AfterGetUserInfoValidate, DisabledUserGets401)
     EXPECT_FALSE(afterGetUserInfoValidate(req, asyncResp, rule,
                                           makeUserInfo(false, false)));
     EXPECT_EQ(asyncResp->res.resultInt(), 401);
+}
+
+// Builds a request on an mTLS connection whose session is still pending.
+Request makeMtlsRequest(
+    const std::shared_ptr<persistent_data::MtlsSessionGuard>& guard)
+{
+    Request req;
+    req.mtlsGuard = guard;
+    req.session = guard->session();
+    return req;
+}
+
+TEST(AfterGetUserInfoValidate, FailedGetUserInfoLeavesMtlsSessionUnregistered)
+{
+    auto& store = persistent_data::SessionStore::getInstance();
+    const size_t before = store.getAllUniqueIds().size();
+    const size_t refsBefore = store.mtlsRefCounts.size();
+    for (auto error :
+         {boost::system::errc::io_error, boost::system::errc::host_unreachable})
+    {
+        auto guard = persistent_data::SessionStore::createMtlsGuard(
+            "nobody", boost::asio::ip::make_address("10.20.0.3"));
+        ASSERT_NE(guard, nullptr);
+        Request req = makeMtlsRequest(guard);
+        auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+        StubRule rule;
+        bool validated = false;
+        bool completed = false;
+        handleRequestUserInfo(
+            asyncResp, make_error_code(error),
+            [&](const dbus::utility::DBusPropertiesMap& userInfo) {
+                validated =
+                    afterGetUserInfoValidate(req, asyncResp, rule, userInfo);
+            },
+            {}, [&]() { completed = true; });
+
+        EXPECT_FALSE(validated);
+        EXPECT_TRUE(completed);
+        EXPECT_EQ(asyncResp->res.resultInt(),
+                  error == boost::system::errc::io_error ? 401 : 500);
+        EXPECT_FALSE(guard->isRegistered());
+        EXPECT_EQ(store.getAllUniqueIds().size(), before);
+        EXPECT_EQ(store.mtlsRefCounts.size(), refsBefore);
+    }
+}
+
+TEST(AfterGetUserInfoValidate, MalformedUserInfoLeavesMtlsSessionUnregistered)
+{
+    auto& store = persistent_data::SessionStore::getInstance();
+    const size_t before = store.getAllUniqueIds().size();
+    const size_t refsBefore = store.mtlsRefCounts.size();
+    auto guard = persistent_data::SessionStore::createMtlsGuard(
+        "user", boost::asio::ip::make_address("10.20.0.4"));
+    ASSERT_NE(guard, nullptr);
+    Request req = makeMtlsRequest(guard);
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    StubRule rule;
+
+    EXPECT_FALSE(afterGetUserInfoValidate(req, asyncResp, rule, {}));
+    EXPECT_EQ(asyncResp->res.resultInt(), 500);
+    EXPECT_FALSE(guard->isRegistered());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    EXPECT_EQ(store.mtlsRefCounts.size(), refsBefore);
+}
+
+TEST(AfterGetUserInfoValidate, FailedMtlsLoginLeavesNoSession)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    const size_t before = store.getAllUniqueIds().size();
+    auto guard = persistent_data::SessionStore::createMtlsGuard(
+        "user", boost::asio::ip::make_address("10.20.0.1"));
+    ASSERT_NE(guard, nullptr);
+    Request req = makeMtlsRequest(guard);
+    const std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    StubRule rule;
+
+    // Disabled account: refused, so the session is never registered.
+    EXPECT_FALSE(afterGetUserInfoValidate(req, asyncResp, rule,
+                                          makeUserInfo(false, false)));
+    EXPECT_EQ(asyncResp->res.resultInt(), 401);
+    EXPECT_FALSE(guard->isRegistered());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+
+    // Locked account: same.
+    const std::shared_ptr<bmcweb::AsyncResp> lockedResp =
+        std::make_shared<bmcweb::AsyncResp>();
+    EXPECT_FALSE(afterGetUserInfoValidate(req, lockedResp, rule,
+                                          makeUserInfo(true, true)));
+    EXPECT_FALSE(guard->isRegistered());
+
+    guard.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+}
+
+TEST(AfterGetUserInfoValidate, SuccessRegistersMtlsSessionOnce)
+{
+    persistent_data::SessionStore& store =
+        persistent_data::SessionStore::getInstance();
+    const size_t before = store.getAllUniqueIds().size();
+    const boost::asio::ip::address ip =
+        boost::asio::ip::make_address("10.20.0.2");
+    auto guardA = persistent_data::SessionStore::createMtlsGuard("user", ip);
+    auto guardB = persistent_data::SessionStore::createMtlsGuard("user", ip);
+    ASSERT_NE(guardA, nullptr);
+    ASSERT_NE(guardB, nullptr);
+    StubRule rule;
+    // No route privileges are required, so a valid account authenticates.
+    Request reqA = makeMtlsRequest(guardA);
+    Request reqA2 = makeMtlsRequest(guardA);
+    Request reqB = makeMtlsRequest(guardB);
+    const std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
+    EXPECT_TRUE(afterGetUserInfoValidate(reqA, asyncResp, rule,
+                                         makeUserInfo(true, false)));
+    EXPECT_TRUE(guardA->isRegistered());
+    EXPECT_EQ(reqA.session, guardA->session());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+
+    // A second request on the same connection does not register again.
+    EXPECT_TRUE(afterGetUserInfoValidate(reqA2, asyncResp, rule,
+                                         makeUserInfo(true, false)));
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+
+    // A second connection from the same user and IP shares the session.
+    EXPECT_TRUE(afterGetUserInfoValidate(reqB, asyncResp, rule,
+                                         makeUserInfo(true, false)));
+    EXPECT_EQ(guardA->session(), guardB->session());
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+
+    // The requests share ownership of their connection's guard, as a real
+    // Request does. Drop those references, as happens when each request
+    // completes, so resetting a guard below closes that connection.
+    reqA.mtlsGuard = nullptr;
+    reqA2.mtlsGuard = nullptr;
+    reqB.mtlsGuard = nullptr;
+
+    // The session stays listed until the last connection closes.
+    guardA.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before + 1);
+    guardB.reset();
+    EXPECT_EQ(store.getAllUniqueIds().size(), before);
 }
 } // namespace
 } // namespace crow

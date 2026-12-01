@@ -251,11 +251,15 @@ class Connection :
                 logPtr(this), SSL_session_reused(adaptor.native_handle()) != 0);
 
             OpenSSLSSL ssl(adaptor.native_handle());
-            mtlsSession = verifyMtlsUser(ip, ssl);
-            if (mtlsSession != nullptr)
+            // The guard holds a pending session that is registered after
+            // the first successful GetUserInfo, and releases it when this
+            // connection (and any HTTP2Connection or upgraded connection
+            // sharing it) is destroyed, on every close path.
+            mtlsGuard = verifyMtlsUser(ip, ssl);
+            if (mtlsGuard != nullptr)
             {
-                BMCWEB_LOG_DEBUG("{} Generated TLS session: {}", logPtr(this),
-                                 mtlsSession->uniqueId);
+                BMCWEB_LOG_DEBUG("{} Pending TLS session: {}", logPtr(this),
+                                 mtlsGuard->session()->uniqueId);
             }
         }
         // If http2 is enabled, negotiate the protocol
@@ -314,8 +318,8 @@ class Connection :
             return;
         }
         auto http2 = std::make_shared<HTTP2Connection<Adaptor, Handler>>(
-            std::move(adaptor), handler, getCachedDateStr, httpType,
-            mtlsSession, ip);
+            std::move(adaptor), handler, getCachedDateStr, httpType, mtlsGuard,
+            ip);
         if (http2settings.empty())
         {
             http2->start();
@@ -430,6 +434,7 @@ class Connection :
             return;
         }
         req->session = userSession;
+        req->mtlsGuard = mtlsGuard;
         using boost::beast::http::field;
         accept = req->getHeaderValue(field::accept);
         acceptEncoding = req->getHeaderValue(field::accept_encoding);
@@ -553,12 +558,11 @@ class Connection :
 
         if (httpType == HttpType::HTTPS)
         {
-            if (mtlsSession != nullptr)
+            if (mtlsGuard != nullptr)
             {
-                BMCWEB_LOG_DEBUG("{} Removing TLS session: {}", logPtr(this),
-                                 mtlsSession->uniqueId);
-                persistent_data::SessionStore::getInstance().removeSession(
-                    mtlsSession);
+                BMCWEB_LOG_DEBUG("{} Releasing TLS session: {}", logPtr(this),
+                                 mtlsGuard->session()->uniqueId);
+                mtlsGuard.reset();
             }
 
             adaptor.async_shutdown(std::bind_front(
@@ -715,8 +719,11 @@ class Connection :
             if (persistent_data::nvidia::getConfig().isTLSAuthEnabled())
             {
                 boost::beast::http::verb method = value.method();
+                // Read through the guard: registration may have swapped in
+                // the session shared with another connection.
                 userSession = crow::authentication::authenticate(
-                    ip, res, method, value.base(), mtlsSession);
+                    ip, res, method, value.base(),
+                    mtlsGuard != nullptr ? mtlsGuard->session() : nullptr);
             }
         }
 
@@ -741,6 +748,7 @@ class Connection :
         // Populate request context before authentication and privilege checks
         // run for the header phase.
         req->session = userSession;
+        req->mtlsGuard = mtlsGuard;
         req->ipAddress = ip;
         requestAsyncResp = std::make_shared<bmcweb::AsyncResp>();
 
@@ -1349,7 +1357,7 @@ class Connection :
     Response res;
 
     std::shared_ptr<persistent_data::UserSession> userSession;
-    std::shared_ptr<persistent_data::UserSession> mtlsSession;
+    std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuard;
 
     boost::asio::steady_timer timer;
 

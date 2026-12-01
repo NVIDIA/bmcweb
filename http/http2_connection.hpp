@@ -139,12 +139,12 @@ class HTTP2Connection :
     HTTP2Connection(
         boost::asio::ssl::stream<Adaptor>&& adaptorIn, Handler* handlerIn,
         std::function<std::string()>& getCachedDateStrF, HttpType httpTypeIn,
-        const std::shared_ptr<persistent_data::UserSession>& mtlsSessionIn,
+        std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuardIn,
         boost::asio::ip::address ipIn) :
         httpType(httpTypeIn), adaptor(std::move(adaptorIn)),
         ngSession(initializeNghttp2Session()), handler(handlerIn),
         ip(std::move(ipIn)), getCachedDateStr(getCachedDateStrF),
-        mtlsSession(mtlsSessionIn), timer(adaptor.get_executor())
+        mtlsGuard(std::move(mtlsGuardIn)), timer(adaptor.get_executor())
     {
         getConnectionCount()++;
     }
@@ -482,8 +482,10 @@ class HTTP2Connection :
 
         if constexpr (!BMCWEB_INSECURE_DISABLE_AUTH)
         {
+            thisReq.mtlsGuard = mtlsGuard;
             thisReq.session = crow::authentication::authenticate(
-                ip, stream.res, thisReq.method(), thisReq.req, mtlsSession);
+                ip, stream.res, thisReq.method(), thisReq.req,
+                mtlsGuard != nullptr ? mtlsGuard->session() : nullptr);
         }
 
         stream.bodyLimit = getBodyLimit(thisReq);
@@ -678,8 +680,10 @@ class HTTP2Connection :
         }
         if constexpr (!BMCWEB_INSECURE_DISABLE_AUTH)
         {
+            thisReq.mtlsGuard = mtlsGuard;
             thisReq.session = authentication::authenticate(
-                ip, asyncResp->res, thisReq.method(), thisReq.req, mtlsSession);
+                ip, asyncResp->res, thisReq.method(), thisReq.req,
+                mtlsGuard != nullptr ? mtlsGuard->session() : nullptr);
             if (!authentication::isOnAllowlist(thisReq.url().path(),
                                                thisReq.method()) &&
                 thisReq.session == nullptr)
@@ -1364,7 +1368,9 @@ class HTTP2Connection :
 
     std::function<std::string()>& getCachedDateStr;
 
-    std::shared_ptr<persistent_data::UserSession> mtlsSession;
+    // Releases the mTLS session when this connection is destroyed. The
+    // session is read through the guard, as registration may swap it.
+    std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuard;
 
     boost::asio::steady_timer timer;
     bool timerStarted = false;
