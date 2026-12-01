@@ -96,7 +96,7 @@ TEST(NstStatusDiscovery, EveryServiceAndPathOfTheSubtreeIsAParticipant)
           {"xyz.openbmc_project.PLDM", {participantIface}}}},
     };
     const auto participants = participantObjectsOf(subtree);
-    ASSERT_EQ(participants.size(), 3u);
+    ASSERT_EQ(participants.size(), 3U);
     EXPECT_EQ(participants[0].service,
               "xyz.openbmc_project.Telemetry.NstGateway");
     EXPECT_EQ(participants[1].service, "xyz.openbmc_project.NSM");
@@ -257,7 +257,7 @@ TEST(NstStatusCompose, Row2AnyFailedIsEnabledCriticalOnePerFailed)
         {named("gateway", "Gateway", "Failed", "IngressUnavailable")});
     EXPECT_EQ(bmc["State"], "Enabled");
     EXPECT_EQ(bmc["Health"], "Critical");
-    ASSERT_EQ(bmc["Conditions"].size(), 1u);
+    ASSERT_EQ(bmc["Conditions"].size(), 1U);
     expectCondition(bmc["Conditions"][0], "Critical",
                     "gateway: Failed, IngressUnavailable");
 
@@ -268,14 +268,14 @@ TEST(NstStatusCompose, Row2AnyFailedIsEnabledCriticalOnePerFailed)
          named("pldmd", "Producer", "Failed", "TransportNotAllowed")});
     EXPECT_EQ(hmc["State"], "Enabled");
     EXPECT_EQ(hmc["Health"], "Critical");
-    ASSERT_EQ(hmc["Conditions"].size(), 1u);
+    ASSERT_EQ(hmc["Conditions"].size(), 1U);
     expectCondition(hmc["Conditions"][0], "Critical",
                     "pldmd: Failed, TransportNotAllowed");
 
     // both Failed: one Condition each, in participant order
     const auto both = composeStatus(producers("Failed", "LibraryLost"));
     EXPECT_EQ(both["Health"], "Critical");
-    ASSERT_EQ(both["Conditions"].size(), 2u);
+    ASSERT_EQ(both["Conditions"].size(), 2U);
     expectCondition(both["Conditions"][0], "Critical",
                     "nsmd: Failed, LibraryLost");
     expectCondition(both["Conditions"][1], "Critical",
@@ -291,7 +291,7 @@ TEST(NstStatusCompose, Row2FailedOutranksNotConnectedAndStopped)
     const auto status = composeStatus(
         {nsmd, named("pldmd", "Producer", "Failed", "InvalidConfiguration")});
     EXPECT_EQ(status["Health"], "Critical");
-    ASSERT_EQ(status["Conditions"].size(), 1u);
+    ASSERT_EQ(status["Conditions"].size(), 1U);
     expectCondition(status["Conditions"][0], "Critical",
                     "pldmd: Failed, InvalidConfiguration");
 
@@ -300,7 +300,7 @@ TEST(NstStatusCompose, Row2FailedOutranksNotConnectedAndStopped)
          named("pldmd", "Producer", "Failed", "InvalidConfiguration")});
     EXPECT_EQ(mixed["State"], "Enabled");
     EXPECT_EQ(mixed["Health"], "Critical");
-    ASSERT_EQ(mixed["Conditions"].size(), 1u);
+    ASSERT_EQ(mixed["Conditions"].size(), 1U);
 }
 
 TEST(NstStatusCompose, Row4RunningNotConnectedIsEnabledWarning)
@@ -311,7 +311,7 @@ TEST(NstStatusCompose, Row4RunningNotConnectedIsEnabledWarning)
     const auto bmc = composeStatus({gateway});
     EXPECT_EQ(bmc["State"], "Enabled");
     EXPECT_EQ(bmc["Health"], "Warning");
-    ASSERT_EQ(bmc["Conditions"].size(), 1u);
+    ASSERT_EQ(bmc["Conditions"].size(), 1U);
     expectCondition(bmc["Conditions"][0], "Warning",
                     "gateway: Running, not connected");
 
@@ -322,7 +322,7 @@ TEST(NstStatusCompose, Row4RunningNotConnectedIsEnabledWarning)
     ps[1].connected = false;
     const auto hmc = composeStatus(ps);
     EXPECT_EQ(hmc["Health"], "Warning");
-    ASSERT_EQ(hmc["Conditions"].size(), 2u);
+    ASSERT_EQ(hmc["Conditions"].size(), 2U);
     expectCondition(hmc["Conditions"][0], "Warning",
                     "nsmd: Running, not connected");
     expectCondition(hmc["Conditions"][1], "Warning",
@@ -331,7 +331,7 @@ TEST(NstStatusCompose, Row4RunningNotConnectedIsEnabledWarning)
     // one of two: only that one
     ps[1].connected = true;
     const auto one = composeStatus(ps);
-    ASSERT_EQ(one["Conditions"].size(), 1u);
+    ASSERT_EQ(one["Conditions"].size(), 1U);
     EXPECT_EQ(one["Conditions"][0]["Message"], "nsmd: Running, not connected");
 }
 
@@ -343,7 +343,7 @@ TEST(NstStatusCompose, Row4RunningAndStoppedMixedIsEnabledWarning)
          named("pldmd", "Producer", "Stopped", "LibraryNotReady")});
     EXPECT_EQ(status["State"], "Enabled");
     EXPECT_EQ(status["Health"], "Warning");
-    ASSERT_EQ(status["Conditions"].size(), 1u);
+    ASSERT_EQ(status["Conditions"].size(), 1U);
     expectCondition(status["Conditions"][0], "Warning",
                     "pldmd: Stopped, LibraryNotReady");
 
@@ -353,7 +353,7 @@ TEST(NstStatusCompose, Row4RunningAndStoppedMixedIsEnabledWarning)
     const auto both = composeStatus(
         {nsmd, named("pldmd", "Producer", "Stopped", "Disabled")});
     EXPECT_EQ(both["Health"], "Warning");
-    ASSERT_EQ(both["Conditions"].size(), 2u);
+    ASSERT_EQ(both["Conditions"].size(), 2U);
     expectCondition(both["Conditions"][0], "Warning",
                     "nsmd: Running, not connected");
     expectCondition(both["Conditions"][1], "Warning",
@@ -405,7 +405,7 @@ TEST(NstStatusCompose, AllStoppedWithAReasonOutsideTheVocabularyIsNamed)
          named("pldmd", "Producer", "Stopped", "InvalidConfiguration")});
     EXPECT_EQ(status["State"], "Disabled");
     EXPECT_EQ(status["Health"], "Warning");
-    ASSERT_EQ(status["Conditions"].size(), 1u);
+    ASSERT_EQ(status["Conditions"].size(), 1U);
     expectCondition(status["Conditions"][0], "Warning",
                     "pldmd: Stopped, InvalidConfiguration");
 }
@@ -415,7 +415,7 @@ TEST(NstStatusCompose, UnknownStateCountsAsFailed)
     const auto status =
         composeStatus({named("nsmd", "Producer", "Paused", "None")});
     EXPECT_EQ(status["Health"], "Critical");
-    ASSERT_EQ(status["Conditions"].size(), 1u);
+    ASSERT_EQ(status["Conditions"].size(), 1U);
     EXPECT_EQ(status["Conditions"][0]["Message"], "nsmd: Failed, None");
 }
 
@@ -435,7 +435,7 @@ TEST(NstStatusCompose, Row3UnansweredParticipantIsAWarning)
     const auto bmc = composeStatus({silent});
     EXPECT_EQ(bmc["State"], "Enabled");
     EXPECT_EQ(bmc["Health"], "Warning");
-    ASSERT_EQ(bmc["Conditions"].size(), 1u);
+    ASSERT_EQ(bmc["Conditions"].size(), 1U);
     expectCondition(bmc["Conditions"][0], "Warning",
                     "nst_gateway (xyz.openbmc_project.Telemetry.NstGateway): "
                     "not answering");
@@ -448,7 +448,7 @@ TEST(NstStatusCompose, Row3UnansweredParticipantIsAWarning)
         composeStatus({named("nsmd", "Producer", "Running"), pldmd});
     EXPECT_EQ(hmc["State"], "Enabled");
     EXPECT_EQ(hmc["Health"], "Warning");
-    ASSERT_EQ(hmc["Conditions"].size(), 1u);
+    ASSERT_EQ(hmc["Conditions"].size(), 1U);
     expectCondition(hmc["Conditions"][0], "Warning",
                     "participant (xyz.openbmc_project.PLDM): not answering");
 
@@ -456,7 +456,7 @@ TEST(NstStatusCompose, Row3UnansweredParticipantIsAWarning)
     const auto critical = composeStatus(
         {named("nsmd", "Producer", "Failed", "LibraryLost"), pldmd});
     EXPECT_EQ(critical["Health"], "Critical");
-    ASSERT_EQ(critical["Conditions"].size(), 1u);
+    ASSERT_EQ(critical["Conditions"].size(), 1U);
     EXPECT_EQ(critical["Conditions"][0]["Message"],
               "nsmd: Failed, LibraryLost");
 
@@ -466,7 +466,7 @@ TEST(NstStatusCompose, Row3UnansweredParticipantIsAWarning)
         {named("nsmd", "Producer", "Stopped", "Disabled"), pldmd});
     EXPECT_EQ(idle["State"], "Enabled");
     EXPECT_EQ(idle["Health"], "Warning");
-    ASSERT_EQ(idle["Conditions"].size(), 1u);
+    ASSERT_EQ(idle["Conditions"].size(), 1U);
     EXPECT_EQ(idle["Conditions"][0]["Message"],
               "participant (xyz.openbmc_project.PLDM): not answering");
 

@@ -2,10 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // All rights reserved.
 
+#include "dbus_utility.hpp"
+#include "error_messages.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "nvidia_nst.hpp"
 #include "utils/json_utils.hpp"
+
+#include <asm-generic/errno.h>
 
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/status.hpp>
@@ -984,6 +988,8 @@ TEST(NvidiaNstRender, GatewayComposesActuationEndpointAndIngress)
     EXPECT_EQ(json["Ingress"].size(), 2U);
 
     // an IPv6 ingress is bracketed like every other composed endpoint
+    ASSERT_TRUE(s.ingress.has_value());
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     s.ingress->address = "fd00::1";
     nlohmann::json json6;
     renderSettings(json6, "BMC_0", s);
@@ -1011,25 +1017,26 @@ TEST(NvidiaNstRender, IngressSchemesFollowTheProtocolProperties)
     // ingress object (defaults UDP and TCP); a value this build does not
     // know is logged and read as the default
     Settings s = gatewaySettings();
-    EXPECT_EQ(s.ingress->telemetryProtocol, ingressProtocolUdp);
-    EXPECT_EQ(s.ingress->actuationProtocol, ingressProtocolTcp);
+    ASSERT_TRUE(s.ingress.has_value());
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    auto& ingress = *s.ingress;
+    EXPECT_EQ(ingress.telemetryProtocol, ingressProtocolUdp);
+    EXPECT_EQ(ingress.actuationProtocol, ingressProtocolTcp);
     nlohmann::json json;
     renderSettings(json, "BMC_0", s);
     EXPECT_EQ(json["Ingress"]["Telemetry"], "udp://172.31.13.241:9091");
     EXPECT_EQ(json["Ingress"]["Actuation"], "tcp://172.31.13.241:9091");
 
     // the properties decide, not the code: the other value is composed
-    s.ingress->telemetryProtocol = ingressProtocolTcp;
-    s.ingress->actuationProtocol = ingressProtocolUdp;
+    ingress.telemetryProtocol = ingressProtocolTcp;
+    ingress.actuationProtocol = ingressProtocolUdp;
     nlohmann::json json2;
     renderSettings(json2, "BMC_0", s);
     EXPECT_EQ(json2["Ingress"]["Telemetry"], "tcp://172.31.13.241:9091");
     EXPECT_EQ(json2["Ingress"]["Actuation"], "udp://172.31.13.241:9091");
 
-    s.ingress->telemetryProtocol =
-        "com.nvidia.Telemetry.Nst.Ingress.Protocol.X";
-    s.ingress->actuationProtocol =
-        "com.nvidia.Telemetry.Nst.Ingress.Protocol.X";
+    ingress.telemetryProtocol = "com.nvidia.Telemetry.Nst.Ingress.Protocol.X";
+    ingress.actuationProtocol = "com.nvidia.Telemetry.Nst.Ingress.Protocol.X";
     nlohmann::json json3;
     renderSettings(json3, "BMC_0", s);
     EXPECT_EQ(json3["Ingress"]["Telemetry"], "udp://172.31.13.241:9091");
