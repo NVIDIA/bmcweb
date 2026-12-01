@@ -30,6 +30,7 @@
 #include "nvidia_error_messages.hpp"
 #include "nvidia_event_service_manager.hpp"
 #include "nvidia_igx.hpp"
+#include "nvidia_nst.hpp"
 #include "persistentstorage_util.hpp"
 #include "query.hpp"
 #include "redfish.hpp"
@@ -1577,7 +1578,7 @@ inline void extendManagerOEM(
 {
     // default oem data
     nlohmann::json& oemNvidia = asyncResp->res.jsonValue;
-    oemNvidia["@odata.type"] = "#NvidiaManager.v1_10_0.NvidiaManager";
+    oemNvidia["@odata.type"] = "#NvidiaManager.v1_13_0.NvidiaManager";
     if constexpr (BMCWEB_NVIDIA_IGX_EROTLESS)
     {
         if (managerId == BMCWEB_REDFISH_MANAGER_URI_NAME)
@@ -1587,6 +1588,7 @@ inline void extendManagerOEM(
     }
     oemNvidia["DebugTokenManagement"]["@odata.id"] = std::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/DebugTokenManagement", managerId);
+    nvidia_nst::addManagerLink(oemNvidia, managerId);
     checkAndAddDOTBackupDataLink(asyncResp, managerId);
 
     dbus::utility::getDbusObject(
@@ -1728,7 +1730,7 @@ inline void extendManagerOEM(
                 return;
             }
             nlohmann::json& oem = asyncResp->res.jsonValue;
-            oem["@odata.type"] = "#NvidiaManager.v1_10_0.NvidiaManager";
+            oem["@odata.type"] = "#NvidiaManager.v1_13_0.NvidiaManager";
             oem["AttestedWipe"]["@odata.id"] = std::format(
                 "/redfish/v1/Managers/{}/Oem/Nvidia/AttestedWipe", managerId);
         });

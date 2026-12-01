@@ -569,6 +569,15 @@ inline std::string_view actuationScheme(const Settings& s)
                            "Actuation.Transport", s.actuation.transport);
 }
 
+/** The link from the Manager's Oem.Nvidia object to this resource
+ *  (NvidiaManager v1_13_0 NST). */
+inline void addManagerLink(nlohmann::json& oemNvidia,
+                           const std::string& managerId)
+{
+    oemNvidia["NST"]["@odata.id"] = boost::urls::format(
+        "/redfish/v1/Managers/{}/Oem/Nvidia/NST", managerId);
+}
+
 /** Render the resource body from the settings. Every endpoint is composed
  *  from its own object; the shape follows the ingress object. */
 inline void renderSettings(nlohmann::json& json, const std::string& managerId,

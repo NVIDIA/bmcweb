@@ -21,8 +21,9 @@ path they chose. This is that documentation.
 checked in `handleNstGet` and `handleNstPatch`); any other id is 404. The
 resource exists on both Managers of a VR-NVL system: on the BMC it is the policy
 input of the NST gateway, on the HMC it is what the producers (nsmd, pldmd
-through nvidia-tal) react to. The Manager resource itself does not carry a link
-to it (see "Not in this change").
+through nvidia-tal) react to. The Manager resource links it as `Oem.Nvidia.NST`
+(NvidiaManager v1_13_0, `nvidia_nst::addManagerLink`, called from
+`extendManagerOEM`).
 
 ## The configuration resource
 
@@ -464,9 +465,6 @@ settings objects for it.
 
 ### Also not in this change
 
-- A link from `Managers/<id>` (`Oem.Nvidia.NST`) to the resource: decided out
-  (design record, 13 Nov 2026); discovery is by this document and the partner
-  guide, as 15.1 "Implementation Guidance" allows.
 - A Redfish counters view: stays on D-Bus
   (`xyz.openbmc_project.Telemetry.NstGateway`); the `Status` block above is the
   only read-out on Redfish.

@@ -134,7 +134,7 @@ TEST(NvidiaIgxSerialConsoleTest, AdvertiseLinkAndAction)
 {
     nlohmann::json oem;
     nvidia_igx::advertiseSerialConsole(oem, "bmc");
-    EXPECT_EQ(oem["@odata.type"], "#NvidiaManager.v1_12_0.NvidiaManager");
+    EXPECT_EQ(oem["@odata.type"], "#NvidiaManager.v1_13_0.NvidiaManager");
     EXPECT_EQ(oem["SerialConsole"]["@odata.id"],
               "/redfish/v1/Managers/bmc/Oem/Nvidia/SerialConsole");
 

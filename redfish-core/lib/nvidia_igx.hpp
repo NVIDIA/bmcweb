@@ -115,7 +115,7 @@ inline std::optional<std::string_view> serialConsoleSourceToDbus(
 inline void advertiseSerialConsole(nlohmann::json& oemNvidia,
                                    std::string_view managerId)
 {
-    oemNvidia["@odata.type"] = "#NvidiaManager.v1_12_0.NvidiaManager";
+    oemNvidia["@odata.type"] = "#NvidiaManager.v1_13_0.NvidiaManager";
     oemNvidia["SerialConsole"]["@odata.id"] = boost::urls::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/SerialConsole", managerId);
 }
