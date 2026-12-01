@@ -79,6 +79,7 @@
           <Annotation Term="OData.Description" String="On a BMC, the in-system endpoints on which the NST gateway listens for its HMCs and AMCs.  Read-only."/>
           <Annotation Term="OData.LongDescription" String="This property shall contain, on a BMC, the endpoints on which the NST gateway receives in-system telemetry and accepts in-system actuation connections, as the NVIDIA Streaming Telemetry (NST) Protocol Specification defines them.  Clients shall not configure them through PATCH.  Absent on an HMC or AMC."/>
         </Property>
+        <Property Name="Status" Type="Resource.Status" Nullable="false"/>
       </EntityType>
       <ComplexType Name="Ingress">
         <Annotation Term="OData.AdditionalProperties" Bool="false"/>
