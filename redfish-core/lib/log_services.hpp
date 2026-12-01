@@ -19,6 +19,7 @@
 #include "human_sort.hpp"
 #include "logging.hpp"
 #include "nvidia_log_services.hpp"
+#include "nvidia_log_services_stel.hpp"
 #include "query.hpp"
 #include "registries.hpp"
 #include "registries/privilege_registry.hpp"
@@ -2543,6 +2544,9 @@ inline void getDumpServiceInfo(
         // NVIDIA code ends here
     }
 
+    // NVIDIA code starts here
+    nvidia::stel::addClearHistoryAction(asyncResp, dumpType, dumpPath);
+    // NVIDIA code ends here
     constexpr std::array<std::string_view, 1> interfaces = {deleteAllInterface};
     dbus::utility::getSubTreePaths(
         "/xyz/openbmc_project/dump", 0, interfaces,
@@ -3041,6 +3045,9 @@ inline void requestRoutesSystemDumpClear(App& app)
                         postLogServiceSubOverComputerSystemLogServiceCollection)
         .methods(boost::beast::http::verb::post)(std::bind_front(
             handleLogServicesDumpClearLogComputerSystemPost, std::ref(app)));
+    // NVIDIA code starts here
+    nvidia::stel::requestRoutesClearHistory(app);
+    // NVIDIA code ends here
 }
 
 inline void requestRoutesCrashdumpService(App& app)

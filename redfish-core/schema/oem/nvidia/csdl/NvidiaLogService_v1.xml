@@ -37,6 +37,19 @@
         <Annotation Term="OData.LongDescription" String="The action triggers the generation of birth certificate of the system. Birth certificate includes both the device inventory and firmware inventory information captured at the time action is invoked. Clients can download the dump entry supported by the log service which implements this OEM action to extract the birth certificate. The API is intended to be used by factory or RMA purpose as one time action when there is no birth certificate present. If product already has the birth certification, then invocation of this API has no effect."/>
         <Parameter Name="LogService" Type="LogService.v1_0_0.OemActions"/>
       </Action>
+      <Action Name="ClearSTELHistory" IsBound="true">
+        <Annotation Term="OData.Description" String="Clears the retained STEL event history."/>
+        <Annotation Term="OData.LongDescription" String="Clears the STEL event history retained by the management controller. Previously collected diagnostic dump entries and attachments remain available."/>
+        <Annotation Term="Redfish.Revisions">
+          <Collection>
+            <Record>
+              <PropertyValue Property="Kind" EnumMember="Redfish.RevisionKind/Added"/>
+              <PropertyValue Property="Version" String="v1_5_0"/>
+            </Record>
+          </Collection>
+        </Annotation>
+        <Parameter Name="LogService" Type="LogService.v1_0_0.OemActions"/>
+      </Action>
     </Schema>
     <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaLogService.v1_0_0">
       <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
@@ -92,6 +105,10 @@
           <Annotation Term="OData.LongDescription" String="This property shall indicate enabled API metrics. If `true`, the command collector will start. If `false`, the command log files will not be continuously logged."/>
         </Property>
       </ComplexType>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaLogService.v1_5_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <ComplexType Name="NvidiaLogService" BaseType="NvidiaLogService.v1_4_0.NvidiaLogService"/>
     </Schema>
   </edmx:DataServices>
 </edmx:Edmx>
