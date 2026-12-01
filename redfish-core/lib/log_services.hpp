@@ -378,7 +378,11 @@ inline void getDumpEntryCollection(
 
                 if (dumpType == "BMC")
                 {
-                    thisEntry["DiagnosticDataType"] = "Manager";
+                    // NVIDIA code starts here
+                    setBmcDumpDiagnosticFields(
+                        thisEntry,
+                        readBmcDumpAdditionalTypeName(asyncResp, object));
+                    // NVIDIA code ends here
                     thisEntry["AdditionalDataURI"] = boost::urls::format(
                         "{}{}/attachment", entriesPath, entryID);
                     thisEntry["AdditionalDataSizeBytes"] = size;
@@ -554,7 +558,11 @@ inline void getDumpEntryById(
                 // NVIDIA code ends here
                 if (dumpType == "BMC")
                 {
-                    asyncResp->res.jsonValue["DiagnosticDataType"] = "Manager";
+                    // NVIDIA code starts here
+                    setBmcDumpDiagnosticFields(
+                        asyncResp->res.jsonValue,
+                        readBmcDumpAdditionalTypeName(asyncResp, objectPath));
+                    // NVIDIA code ends here
                     asyncResp->res.jsonValue["AdditionalDataURI"] =
                         boost::urls::format("{}{}/attachment", entriesPath,
                                             entryID);
@@ -919,6 +927,7 @@ inline void createDump(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     std::optional<std::string> diagnosticDataType;
     std::optional<std::string> oemDiagnosticDataType;
     // NVIDIA code starts here
+    std::string requestedOemDiagnosticDataType;
     std::vector<std::pair<std::string, std::variant<std::string, uint64_t>>>
         createDumpParamVec;
     // NVIDIA code ends here
@@ -999,7 +1008,20 @@ inline void createDump(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                 asyncResp->res, "CollectDiagnosticData", "DiagnosticDataType");
             return;
         }
-        if (*diagnosticDataType != "Manager")
+        // NVIDIA code starts here
+        // An OEM request reaches this point only after
+        // precheckBmcOemDumpAndCreateDump() found Manager OEM values.
+        if (*diagnosticDataType == "OEM")
+        {
+            if (!parseBmcOemDumpRequest(asyncResp, oemDiagnosticDataType,
+                                        createDumpParamVec,
+                                        requestedOemDiagnosticDataType))
+            {
+                return;
+            }
+        }
+        else if (*diagnosticDataType != "Manager")
+        // NVIDIA code ends here
         {
             BMCWEB_LOG_ERROR(
                 "Wrong parameter value passed for 'DiagnosticDataType'");
@@ -1033,7 +1055,7 @@ inline void createDump(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         asyncResp,
         // NVIDIA code starts here
         [asyncResp, payload(task::Payload(req)), dumpPath, dumpType,
-         oemDiagnosticDataType](
+         oemDiagnosticDataType, requestedOemDiagnosticDataType](
             // NVIDIA code ends here
             const boost::system::error_code& ec,
             const sdbusplus::message_t& msg,
@@ -1083,6 +1105,13 @@ inline void createDump(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                         "xyz.openbmc_project.Common.Error.InvalidArgument") ==
                     dbusError->name)
                 {
+                    if (!requestedOemDiagnosticDataType.empty())
+                    {
+                        messages::propertyValueIncorrect(
+                            asyncResp->res, "OEMDiagnosticDataType",
+                            requestedOemDiagnosticDataType);
+                        return;
+                    }
                     if (oemDiagnosticDataType)
                     {
                         messages::propertyValueIncorrect(
@@ -2004,6 +2033,13 @@ inline void handleLogServicesDumpCollectDiagnosticDataPost(
         return;
     }
 
+    // NVIDIA code starts here
+    if (dumpType == "BMC")
+    {
+        precheckBmcOemDumpAndCreateDump(asyncResp, req);
+        return;
+    }
+    // NVIDIA code ends here
     createDump(asyncResp, req, dumpType);
 }
 
