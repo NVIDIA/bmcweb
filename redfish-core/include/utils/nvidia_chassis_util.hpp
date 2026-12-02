@@ -3754,10 +3754,12 @@ inline void checkIndicatorChassis(const std::string& connectionName,
             if (!ec)
             {
                 // If the object has Chassis interface, need to ensure the
-                // ChassisType should be 'Blade', 'Enclosure', 'Shelf', or
-                // 'StorageEnclosure' to support the enclosure LED.
-                std::array<std::string, 4> supportedType = {
-                    "Blade", "Enclosure", "Shelf", "StorageEnclosure"};
+                // ChassisType should be 'Blade', 'Enclosure', 'Shelf',
+                // 'StorageEnclosure', or 'RackMount' to support the enclosure
+                // LED.
+                std::array<std::string, 5> supportedType = {
+                    "Blade", "Enclosure", "Shelf", "StorageEnclosure",
+                    "RackMount"};
                 std::string strChassisType =
                     redfish::nvidia_chassis_utils::getChassisType(chassisType);
                 auto* it = std::ranges::find(supportedType, strChassisType);
