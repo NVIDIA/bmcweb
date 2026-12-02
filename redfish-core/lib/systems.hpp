@@ -4091,7 +4091,7 @@ inline void handleComputerSystemGet(
     getPortStatusAndPath(std::span{protocolToDBusForSystems},
                          std::bind_front(afterPortRequest, asyncResp));
 
-    // Report the state of the in-band IPMI (SSIF) host interface
+    // Report the state of the in-band IPMI (SSIF/KCS) host interface
     redfish::nvidia_systems_utils::getIPMIHostInterface(asyncResp);
 
     if constexpr (BMCWEB_KVM)

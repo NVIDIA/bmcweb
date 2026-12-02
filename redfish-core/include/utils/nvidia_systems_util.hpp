@@ -547,13 +547,14 @@ inline void getIPMIHostInterfaceHandler(
 }
 
 /**
- * @brief Gets the in-band IPMI host interface state if SSIF is present.
+ * @brief Gets the in-band IPMI host interface state if an in-band IPMI
+ *        system interface (SSIF or KCS) is present.
  *
  * @param[in] asyncResp   Shared pointer for generating response message.
  * @param[in] ec          The error code from D-Bus call.
  * @param[in] subTreePaths The MapperGetSubTreePaths result from D-Bus.
  */
-inline void getIPMIHostInterfaceIfSsifPresent(
+inline void getIPMIHostInterfaceIfSystemInterfacePresent(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const boost::system::error_code& ec,
     const dbus::utility::MapperGetSubTreePathsResponse& subTreePaths)
@@ -561,13 +562,13 @@ inline void getIPMIHostInterfaceIfSsifPresent(
     if (ec)
     {
         BMCWEB_LOG_ERROR(
-            "DBUS getSubTreePaths error getting SSIF interface: {}", ec);
+            "DBUS getSubTreePaths error getting IPMI system interface: {}", ec);
         return;
     }
 
     if (subTreePaths.empty())
     {
-        BMCWEB_LOG_DEBUG("SSIF interface not found");
+        BMCWEB_LOG_DEBUG("IPMI system interface (SSIF/KCS) not found");
         return;
     }
 
@@ -581,7 +582,7 @@ inline void getIPMIHostInterfaceIfSsifPresent(
 }
 
 /**
- * @brief Populates the in-band IPMI (SSIF) host interface state.
+ * @brief Populates the in-band IPMI (SSIF/KCS) host interface state.
  *
  * @param[in] asyncResp   Shared pointer for generating response message.
  */
@@ -589,8 +590,9 @@ inline void getIPMIHostInterface(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
     dbus::utility::getSubTreePaths(
-        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::ssifInterfaceArray,
-        std::bind_front(getIPMIHostInterfaceIfSsifPresent, asyncResp));
+        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::systemInterfaceArray,
+        std::bind_front(getIPMIHostInterfaceIfSystemInterfacePresent,
+                        asyncResp));
 }
 
 /**
@@ -634,7 +636,8 @@ inline void setIPMIHostInterfaceHandler(
 }
 
 /**
- * @brief Sets the in-band IPMI host interface state if SSIF is present.
+ * @brief Sets the in-band IPMI host interface state if an in-band IPMI
+ *        system interface (SSIF or KCS) is present.
  *
  * BEHAVIOR 2: when the in-band IPMI host interface is set to enabled the IPMI
  * restriction mode is set to None; when it is set to disabled the restriction
@@ -645,7 +648,7 @@ inline void setIPMIHostInterfaceHandler(
  * @param[in] ec              The error code from D-Bus call.
  * @param[in] subTreePaths    The MapperGetSubTreePaths result from D-Bus.
  */
-inline void setIPMIHostInterfaceIfSsifPresent(
+inline void setIPMIHostInterfaceIfSystemInterfacePresent(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const bool serviceEnabled, const boost::system::error_code& ec,
     const dbus::utility::MapperGetSubTreePathsResponse& subTreePaths)
@@ -653,15 +656,16 @@ inline void setIPMIHostInterfaceIfSsifPresent(
     if (ec)
     {
         BMCWEB_LOG_ERROR(
-            "DBUS getSubTreePaths error getting SSIF interface: {}", ec);
+            "DBUS getSubTreePaths error getting IPMI system interface: {}", ec);
         messages::internalError(asyncResp->res);
         return;
     }
 
     if (subTreePaths.empty())
     {
-        BMCWEB_LOG_ERROR("SSIF interface not found");
-        messages::resourceNotFound(asyncResp->res, "IPMIHostInterface", "SSIF");
+        BMCWEB_LOG_ERROR("IPMI system interface (SSIF/KCS) not found");
+        messages::resourceNotFound(asyncResp->res, "IPMIHostInterface",
+                                   "SSIF/KCS");
         return;
     }
 
@@ -676,7 +680,7 @@ inline void setIPMIHostInterfaceIfSsifPresent(
 }
 
 /**
- * @brief Sets the in-band IPMI (SSIF) host interface state.
+ * @brief Sets the in-band IPMI (SSIF/KCS) host interface state.
  *
  * @param[in] asyncResp       Shared pointer for generating response message.
  * @param[in] serviceEnabled  Desired state of the in-band IPMI host interface.
@@ -686,8 +690,8 @@ inline void setIPMIHostInterface(
     const bool serviceEnabled)
 {
     dbus::utility::getSubTreePaths(
-        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::ssifInterfaceArray,
-        std::bind_front(setIPMIHostInterfaceIfSsifPresent, asyncResp,
+        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::systemInterfaceArray,
+        std::bind_front(setIPMIHostInterfaceIfSystemInterfacePresent, asyncResp,
                         serviceEnabled));
 }
 
