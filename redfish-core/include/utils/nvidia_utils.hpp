@@ -254,8 +254,10 @@ inline constexpr auto restrictionModeInterface =
 inline constexpr auto restrictionModeProperty = "RestrictionMode";
 inline constexpr std::array<std::string_view, 1> restrictionModeInterfaceArray =
     {restrictionModeInterface};
-inline constexpr std::array<std::string_view, 1> ssifInterfaceArray = {
-    "xyz.openbmc_project.Ipmi.Channel.ipmi_ssif"};
+// In-band IPMI system interfaces: SSIF (ssifbridged) and KCS (kcsbridged)
+inline constexpr std::array<std::string_view, 2> systemInterfaceArray = {
+    "xyz.openbmc_project.Ipmi.Channel.ipmi_ssif",
+    "xyz.openbmc_project.Ipmi.Channel.SMS"};
 } // namespace nvidia_ipmi
 
 const std::string certificateDbusPrefix = "/xyz/openbmc_project/certs";

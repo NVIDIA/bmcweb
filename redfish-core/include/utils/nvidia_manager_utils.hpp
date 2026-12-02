@@ -742,7 +742,7 @@ inline void getRestrictionModeHandler(
  * @param[in] ec          The error code from D-Bus call.
  * @param[in] subtree     The MapperGetSubTree result from D-Bus.
  */
-inline void getRestrictionModeIfSsifPresent(
+inline void getRestrictionModeIfSystemInterfacePresent(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const boost::system::error_code& ec,
     const dbus::utility::MapperGetSubTreePathsResponse& subTreePaths)
@@ -750,13 +750,13 @@ inline void getRestrictionModeIfSsifPresent(
     if (ec)
     {
         BMCWEB_LOG_DEBUG(
-            "DBUS getSubTreePaths error getting SSIF interface: {}", ec);
+            "DBUS getSubTreePaths error getting IPMI system interface: {}", ec);
         return;
     }
 
     if (subTreePaths.empty())
     {
-        BMCWEB_LOG_DEBUG("SSIF interface not found");
+        BMCWEB_LOG_DEBUG("IPMI system interface (SSIF/KCS) not found");
         return;
     }
 
@@ -770,7 +770,8 @@ inline void getRestrictionModeIfSsifPresent(
 }
 
 /**
- * @brief Gets the restriction mode if SSIF is present.
+ * @brief Gets the restriction mode if an in-band IPMI system interface
+ *        (SSIF or KCS) is present.
  *
  * @param[in] asyncResp   Shared pointer for generating response message.
  */
@@ -778,8 +779,8 @@ inline void getRestrictionMode(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
     dbus::utility::getSubTreePaths(
-        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::ssifInterfaceArray,
-        std::bind_front(getRestrictionModeIfSsifPresent, asyncResp));
+        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::systemInterfaceArray,
+        std::bind_front(getRestrictionModeIfSystemInterfacePresent, asyncResp));
 }
 
 /**
@@ -820,7 +821,7 @@ inline void setRestrictionModeHandler(
  * @param[in] ec          The error code from D-Bus call.
  * @param[in] subtree     The MapperGetSubTree result from D-Bus.
  */
-inline void setRestrictionModeIfSsifPresent(
+inline void setRestrictionModeIfSystemInterfacePresent(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& mode, const boost::system::error_code& ec,
     const dbus::utility::MapperGetSubTreePathsResponse& subTreePaths)
@@ -828,15 +829,16 @@ inline void setRestrictionModeIfSsifPresent(
     if (ec)
     {
         BMCWEB_LOG_DEBUG(
-            "DBUS getSubTreePaths error getting SSIF interface: {}", ec);
+            "DBUS getSubTreePaths error getting IPMI system interface: {}", ec);
         messages::internalError(asyncResp->res);
         return;
     }
 
     if (subTreePaths.empty())
     {
-        BMCWEB_LOG_DEBUG("SSIF interface not found");
-        messages::resourceNotFound(asyncResp->res, "RestrictionMode", "SSIF");
+        BMCWEB_LOG_DEBUG("IPMI system interface (SSIF/KCS) not found");
+        messages::resourceNotFound(asyncResp->res, "RestrictionMode",
+                                   "SSIF/KCS");
         return;
     }
 
@@ -868,8 +870,9 @@ inline void setRestrictionMode(
     const std::string& mode)
 {
     dbus::utility::getSubTreePaths(
-        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::ssifInterfaceArray,
-        std::bind_front(setRestrictionModeIfSsifPresent, asyncResp, mode));
+        "/xyz/openbmc_project/Ipmi", 0, nvidia_ipmi::systemInterfaceArray,
+        std::bind_front(setRestrictionModeIfSystemInterfacePresent, asyncResp,
+                        mode));
 }
 
 } // namespace nvidia_manager_util
