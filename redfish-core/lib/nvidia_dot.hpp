@@ -1096,7 +1096,7 @@ inline bool parseKeyStructure(
     if (authScheme != "Ecdsa" && authScheme != "Hybrid")
     {
         messages::actionParameterValueNotInList(
-            res, actionName, keyName + "/AuthenticationScheme", authScheme);
+            res, authScheme, keyName + "/AuthenticationScheme", actionName);
         return false;
     }
 
@@ -1780,8 +1780,8 @@ inline void handleDOTInstallAction(
          ownerMinSecurityVersionOpt.value() > 255))
     {
         messages::actionParameterValueOutOfRange(
-            asyncResp->res, "Install", "OwnerMinimumSecurityVersion",
-            std::to_string(ownerMinSecurityVersionOpt.value()));
+            asyncResp->res, std::to_string(ownerMinSecurityVersionOpt.value()),
+            "OwnerMinimumSecurityVersion", "Install");
         return;
     }
 
@@ -1790,8 +1790,8 @@ inline void handleDOTInstallAction(
          vendorMinSecurityVersionOpt.value() > 255))
     {
         messages::actionParameterValueOutOfRange(
-            asyncResp->res, "Install", "VendorMinimumSecurityVersion",
-            std::to_string(vendorMinSecurityVersionOpt.value()));
+            asyncResp->res, std::to_string(vendorMinSecurityVersionOpt.value()),
+            "VendorMinimumSecurityVersion", "Install");
         return;
     }
 
@@ -1826,16 +1826,16 @@ inline void handleDOTInstallAction(
     if (cakAuthEnum.empty())
     {
         messages::actionParameterValueNotInList(
-            asyncResp->res, "Install", "CAKKey/AuthenticationScheme",
-            cakAuthScheme);
+            asyncResp->res, cakAuthScheme, "CAKKey/AuthenticationScheme",
+            "Install");
         return;
     }
 
     if (lakAuthEnum.empty())
     {
         messages::actionParameterValueNotInList(
-            asyncResp->res, "Install", "LAKKey/AuthenticationScheme",
-            lakAuthScheme);
+            asyncResp->res, lakAuthScheme, "LAKKey/AuthenticationScheme",
+            "Install");
         return;
     }
 
