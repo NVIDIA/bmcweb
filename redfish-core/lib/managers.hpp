@@ -821,17 +821,6 @@ inline void handleManagerGet(
         boost::urls::format("/redfish/v1/Managers/{}/EthernetInterfaces",
                             managerId);
 
-    // NVIDIA code starts here
-    if constexpr (BMCWEB_NVIDIA_NST_SECURITY_POLICY)
-    {
-        // SecurityPolicy was added to Manager in v1_16_0.
-        asyncResp->res.jsonValue["@odata.type"] = "#Manager.v1_16_0.Manager";
-        asyncResp->res.jsonValue["SecurityPolicy"]["@odata.id"] =
-            boost::urls::format("/redfish/v1/Managers/{}/SecurityPolicy",
-                                managerId);
-    }
-    // NVIDIA code ends here
-
     manager_usb_ports::addUSBPortsLink(asyncResp, managerId);
 
     manager_utils::getServiceIdentification(asyncResp, false);

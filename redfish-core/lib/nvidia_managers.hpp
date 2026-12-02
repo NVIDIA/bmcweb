@@ -1431,6 +1431,14 @@ inline void extendManagerGet(
             boost::urls::format("/redfish/v1/Managers/{}/DedicatedNetworkPorts",
                                 BMCWEB_REDFISH_MANAGER_URI_NAME);
     }
+    if constexpr (BMCWEB_NVIDIA_NST_SECURITY_POLICY)
+    {
+        // SecurityPolicy was added to Manager in v1_16_0.
+        asyncResp->res.jsonValue["@odata.type"] = "#Manager.v1_16_0.Manager";
+        asyncResp->res.jsonValue["SecurityPolicy"]["@odata.id"] =
+            boost::urls::format("/redfish/v1/Managers/{}/SecurityPolicy",
+                                managerId);
+    }
     if constexpr (!BMCWEB_DISABLE_CONDITIONS_ARRAY)
     {
         redfish::conditions_utils::populateServiceConditions(asyncResp,
