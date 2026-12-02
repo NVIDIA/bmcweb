@@ -28,6 +28,7 @@
 #include "nvidia_emmc_fullsecureerase.hpp"
 #include "nvidia_error_messages.hpp"
 #include "nvidia_event_service_manager.hpp"
+#include "nvidia_nst.hpp"
 #include "persistentstorage_util.hpp"
 #include "query.hpp"
 #include "redfish.hpp"
@@ -1504,9 +1505,10 @@ inline void extendManagerOEM(
 {
     // default oem data
     nlohmann::json& oemNvidia = asyncResp->res.jsonValue;
-    oemNvidia["@odata.type"] = "#NvidiaManager.v1_9_0.NvidiaManager";
+    oemNvidia["@odata.type"] = "#NvidiaManager.v1_13_0.NvidiaManager";
     oemNvidia["DebugTokenManagement"]["@odata.id"] = std::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/DebugTokenManagement", managerId);
+    nvidia_nst::addManagerLink(oemNvidia, managerId);
     checkAndAddDOTBackupDataLink(asyncResp, managerId);
 
     if constexpr (BMCWEB_NVIDIA_DOT_KEYD_SUPPORT)

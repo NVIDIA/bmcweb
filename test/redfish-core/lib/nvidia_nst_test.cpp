@@ -46,6 +46,19 @@ namespace redfish::nvidia_nst
 namespace
 {
 
+TEST(NvidiaNstManagerLink, ManagerOemLinksTheResource)
+{
+    nlohmann::json oemNvidia = nlohmann::json::object();
+    oemNvidia["DOT"]["@odata.id"] = "/redfish/v1/Managers/bmc/Oem/Nvidia/DOT";
+    addManagerLink(oemNvidia, "bmc");
+
+    EXPECT_EQ(oemNvidia["NST"]["@odata.id"],
+              "/redfish/v1/Managers/bmc/Oem/Nvidia/NST");
+    EXPECT_EQ(oemNvidia["DOT"]["@odata.id"],
+              "/redfish/v1/Managers/bmc/Oem/Nvidia/DOT");
+    EXPECT_EQ(oemNvidia["NST"].size(), 1U);
+}
+
 TEST(NvidiaNstEndpoint, ParseUdpAndQuicWithPort)
 {
     std::optional<Endpoint> ep =

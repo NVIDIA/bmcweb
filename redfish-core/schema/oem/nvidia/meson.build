@@ -70,6 +70,7 @@ if get_option('nvidia-oem-properties').allowed()
         'NvidiaRoTImageSlot_v1.xml',
         'NvidiaRoTProtectedComponentCollection_v1.xml',
         'NvidiaRoTProtectedComponent_v1.xml',
+        'NvidiaSerialConsole_v1.xml',
         'NvidiaSoftwareInventory_v1.xml',
         'NvidiaSwitchLTXMode_v1.xml',
         'NvidiaSwitchPowerCapMode_v1.xml',
