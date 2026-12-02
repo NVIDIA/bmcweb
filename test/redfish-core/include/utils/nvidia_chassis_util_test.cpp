@@ -21,8 +21,10 @@
 #include <array>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -904,6 +906,120 @@ TEST(NvidiaOemChassisMembers, MatchCsdl)
         EXPECT_TRUE(generic.members.contains(std::string(shared))) << shared;
         EXPECT_TRUE(rot.members.contains(std::string(shared))) << shared;
     }
+}
+
+TEST(AssemblySortKey, NumericIdsAndFallback)
+{
+    EXPECT_EQ(assemblySortKey("0"), 0U);
+    EXPECT_EQ(assemblySortKey("10"), 10U);
+    EXPECT_EQ(assemblySortKey(""), std::numeric_limits<uint64_t>::max());
+}
+
+// Same steps as updateAssemblies(): insert each reply by its D-Bus id and
+// path, then set MemberId to the array index. Apply the OEM reply before later
+// inserts move the element (the worst case).
+void addAssemblyAndOem(nlohmann::json& arr, std::vector<AssemblySortKey>& keys,
+                       const std::string& id, const std::string& objPath,
+                       const std::string& vendor,
+                       bool includePhysicalContext = true)
+{
+    nlohmann::json element;
+    element["Name"] = "Assembly" + id;
+    element["MemberId"] = id;
+    if (includePhysicalContext)
+    {
+        element["PhysicalContext"] = "Board";
+    }
+    insertSortedById(arr, keys, id, objPath, element);
+    for (std::size_t idx = 0; idx < arr.size(); ++idx)
+    {
+        arr[idx]["MemberId"] = std::to_string(idx);
+    }
+    ASSERT_TRUE(applyOemAssemblyForPath(
+        arr, keys, objPath,
+        std::vector<AssemblyFruProperty>{{"BOARD_INFO_AM", vendor}}));
+}
+
+// Every reply order of ids with and without gaps. Each element must get the
+// OEM data of its own D-Bus id, and MemberId must be the array index.
+TEST(AssemblyOemLookup, MatchesDbusIdInEveryReplyOrder)
+{
+    const std::vector<std::vector<std::string>> idSets = {
+        {"0", "1", "2"}, {"0", "2"}, {"1", "2", "3"}, {"0", "2", "10"}};
+    for (std::vector<std::string> ids : idSets)
+    {
+        std::ranges::sort(ids, {}, assemblySortKey);
+        std::vector<std::string> sorted = ids;
+        do
+        {
+            nlohmann::json arr = nlohmann::json::array();
+            std::vector<AssemblySortKey> keys;
+            for (const std::string& id : ids)
+            {
+                addAssemblyAndOem(arr, keys, id, "/assembly/Assembly" + id, id);
+            }
+            ASSERT_EQ(arr.size(), sorted.size());
+            for (std::size_t idx = 0; idx < arr.size(); ++idx)
+            {
+                const std::string name = "Assembly" + sorted[idx];
+                EXPECT_EQ(arr[idx]["Name"], name);
+                EXPECT_EQ(arr[idx]["MemberId"], std::to_string(idx));
+                EXPECT_EQ(arr[idx]["Oem"]["Nvidia"]["VendorData"],
+                          nlohmann::json::array({sorted[idx]}));
+            }
+        } while (std::ranges::next_permutation(ids, {}, assemblySortKey).found);
+    }
+}
+
+// The sparse case from DGXOPENBMC-25716 (ids 0 and 2): the old match on
+// MemberId finds nothing for id 2, so that element lost Oem.Nvidia.
+TEST(AssemblyOemLookup, SparseIdIsNotFoundByMemberId)
+{
+    nlohmann::json arr = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    addAssemblyAndOem(arr, keys, "2", "/assembly/Assembly2", "2");
+    addAssemblyAndOem(arr, keys, "0", "/assembly/Assembly0", "0");
+
+    ASSERT_EQ(arr.size(), 2U);
+    EXPECT_EQ(arr[1]["Name"], "Assembly2");
+    EXPECT_EQ(arr[1]["MemberId"], "1");
+    EXPECT_FALSE(isAssemblyAtIndex(keys, 0, "/assembly/Assembly2"));
+    EXPECT_TRUE(isAssemblyAtIndex(keys, 1, "/assembly/Assembly2"));
+    EXPECT_EQ(arr[1]["Oem"]["Nvidia"]["VendorData"],
+              nlohmann::json::array({"2"}));
+    for (const nlohmann::json& element : arr)
+    {
+        EXPECT_NE(element["MemberId"], "2");
+    }
+}
+
+TEST(AssemblyOemLookup, EqualSortKeysKeepTheirOwnVendorData)
+{
+    nlohmann::json arr = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    addAssemblyAndOem(arr, keys, "", "/assembly/first", "first");
+    addAssemblyAndOem(arr, keys, "", "/assembly/second", "second");
+
+    ASSERT_EQ(arr.size(), 2U);
+    ASSERT_EQ(keys.size(), 2U);
+    EXPECT_EQ(keys[0].second, "/assembly/first");
+    EXPECT_EQ(keys[1].second, "/assembly/second");
+    EXPECT_EQ(arr[0]["Oem"]["Nvidia"]["VendorData"],
+              nlohmann::json::array({"first"}));
+    EXPECT_EQ(arr[1]["Oem"]["Nvidia"]["VendorData"],
+              nlohmann::json::array({"second"}));
+}
+
+TEST(AssemblyOemLookup, MissingPhysicalContextStaysAbsent)
+{
+    nlohmann::json arr = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    addAssemblyAndOem(arr, keys, "0", "/assembly/Assembly0", "first");
+    addAssemblyAndOem(arr, keys, "2", "/assembly/Assembly2", "ignored", false);
+
+    ASSERT_EQ(arr.size(), 2U);
+    EXPECT_FALSE(arr[1].contains("PhysicalContext"));
+    EXPECT_EQ(arr[1]["Oem"]["Nvidia"]["VendorData"], nlohmann::json::array());
 }
 
 } // namespace

@@ -1668,17 +1668,93 @@ inline void setOemBaseboardChassisAssert(
 }
 
 /**
+ * @brief Turn an assembly D-Bus id ("0", "2", "10", ...) into the number
+ * used to sort the Assemblies array. An id that is not a number sorts last.
+ */
+inline uint64_t assemblySortKey(std::string_view id)
+{
+    uint64_t key = std::numeric_limits<uint64_t>::max();
+    std::from_chars(id.begin(), id.end(), key);
+    return key;
+}
+
+// Keep the source object path alongside the numeric sort key. Equal D-Bus ids
+// can share a sort key, but each assembly still has a unique object path.
+using AssemblySortKey = std::pair<uint64_t, std::string>;
+
+/**
+ * @brief Tell if Assemblies[idx] came from the given D-Bus object path.
+ * MemberId is the array index (DGXOPENBMC-25716), and D-Bus ids can collide.
+ * sortKeys stays parallel to the array through insertSortedById.
+ */
+inline bool isAssemblyAtIndex(const std::vector<AssemblySortKey>& sortKeys,
+                              std::size_t idx, std::string_view objPath)
+{
+    return idx < sortKeys.size() && sortKeys[idx].second == objPath;
+}
+
+using AssemblyFruProperty =
+    std::pair<std::string, std::variant<std::string, bool, uint64_t>>;
+
+// Apply the FRU reply to the one assembly from this D-Bus object. This is
+// separate from the callback so the sparse and colliding-id cases can exercise
+// the production match and write logic directly in unit tests.
+inline bool applyOemAssemblyForPath(
+    nlohmann::json& assemblies, const std::vector<AssemblySortKey>& sortKeys,
+    std::string_view objPath,
+    const std::vector<AssemblyFruProperty>& propertiesList)
+{
+    for (std::size_t idx = 0; idx < assemblies.size(); ++idx)
+    {
+        if (!isAssemblyAtIndex(sortKeys, idx, objPath))
+        {
+            continue;
+        }
+        nlohmann::json& assembly = assemblies[idx];
+        assembly["Oem"]["Nvidia"]["@odata.type"] =
+            "#NvidiaAssembly.v1_0_0.NvidiaAssembly";
+        nlohmann::json& vendorData = assembly["Oem"]["Nvidia"]["VendorData"];
+        vendorData = nlohmann::json::array();
+        const std::string physicalContext =
+            assembly.value("PhysicalContext", std::string{});
+        for (const auto& property : propertiesList)
+        {
+            bool include =
+                (physicalContext == "Board" &&
+                 property.first.find("BOARD_INFO_AM") != std::string::npos) ||
+                (physicalContext == "SystemBoard" &&
+                 property.first.find("PRODUCT_INFO_AM") != std::string::npos) ||
+                (physicalContext == "Chassis" &&
+                 property.first.find("CHASSIS_INFO_AM") != std::string::npos);
+            if (!include)
+            {
+                continue;
+            }
+            const std::string* value =
+                std::get_if<std::string>(&property.second);
+            if (value == nullptr)
+            {
+                return false;
+            }
+            vendorData.emplace_back(*value);
+        }
+        return true;
+    }
+    return true;
+}
+
+/**
  * @brief Fill out nvidia assembly specific info by
  * requesting data from the associated D-Bus object.
  *
  * @param[in,out]   aResp       Async HTTP response.
- * @param[in]       assemblyId  Assembly ID to query and update.
- * @param[in]       service     D-Bus service to query.
  * @param[in]       objPath     D-Bus object to query.
+ * @param[in]       sortKeys    Sort keys and D-Bus paths of the Assemblies
+ *                              elements, in array order (see insertSortedById).
  */
 inline void getOemAssemblyAssert(
-    const std::shared_ptr<bmcweb::AsyncResp>& aResp,
-    const std::string& assemblyId, const std::string& objPath)
+    const std::shared_ptr<bmcweb::AsyncResp>& aResp, const std::string& objPath,
+    const std::shared_ptr<std::vector<AssemblySortKey>>& sortKeys)
 
 {
     BMCWEB_LOG_DEBUG("Get assembly OEM info");
@@ -1689,8 +1765,8 @@ inline void getOemAssemblyAssert(
      */
     dbus::utility::findAssociations(
         objPath + "/associated_fru",
-        [aResp, assemblyId](const boost::system::error_code& ec,
-                            const std::vector<std::string>& assoc) {
+        [aResp, objPath, sortKeys](const boost::system::error_code& ec,
+                                   const std::vector<std::string>& assoc) {
             if (ec)
             {
                 BMCWEB_LOG_DEBUG("Cannot get association");
@@ -1698,7 +1774,7 @@ inline void getOemAssemblyAssert(
             }
             const std::string& fruPath = assoc.front();
             dbus::utility::async_method_call(
-                [aResp{aResp}, fruPath, assemblyId](
+                [aResp{aResp}, fruPath, objPath, sortKeys](
                     const boost::system::error_code& ec1,
                     const std::vector<std::pair<
                         std::string, std::vector<std::string>>>& objects) {
@@ -1710,94 +1786,24 @@ inline void getOemAssemblyAssert(
                     }
                     const std::string& fruObject = objects[0].first;
                     dbus::utility::async_method_call(
-                        [aResp{aResp}, assemblyId](
-                            const boost::system::error_code& ec2,
-                            const std::vector<std::pair<
-                                std::string,
-                                std::variant<std::string, bool, uint64_t>>>&
-                                propertiesList) {
+                        [aResp{aResp}, objPath,
+                         sortKeys](const boost::system::error_code& ec2,
+                                   const std::vector<AssemblyFruProperty>&
+                                       propertiesList) {
                             if (ec2 || propertiesList.empty())
                             {
                                 messages::internalError(aResp->res);
                                 return;
                             }
-                            for (auto& assembly :
-                                 aResp->res.jsonValue["Assemblies"])
+                            nlohmann::json& assemblies =
+                                aResp->res.jsonValue["Assemblies"];
+                            if (!applyOemAssemblyForPath(assemblies, *sortKeys,
+                                                         objPath,
+                                                         propertiesList))
                             {
-                                if (assembly["MemberId"] == assemblyId)
-                                {
-                                    assembly["Oem"]["Nvidia"]["@odata.type"] =
-                                        "#NvidiaAssembly.v1_0_0.NvidiaAssembly";
-                                    nlohmann::json& vendorDataArray =
-                                        assembly["Oem"]["Nvidia"]["VendorData"];
-                                    vendorDataArray = nlohmann::json::array();
-                                    for (const auto& property : propertiesList)
-                                    {
-                                        if (property.first.find(
-                                                "BOARD_INFO_AM") !=
-                                                std::string::npos &&
-                                            assembly["PhysicalContext"] ==
-                                                "Board")
-                                        {
-                                            const std::string* value =
-                                                std::get_if<std::string>(
-                                                    &property.second);
-                                            if (value == nullptr)
-                                            {
-                                                BMCWEB_LOG_DEBUG(
-                                                    "Null value returned "
-                                                    "Board Extra");
-                                                messages::internalError(
-                                                    aResp->res);
-                                                return;
-                                            }
-                                            vendorDataArray.emplace_back(
-                                                *value);
-                                        }
-                                        else if (property.first.find(
-                                                     "PRODUCT_INFO_AM") !=
-                                                     std::string::npos &&
-                                                 assembly["PhysicalContext"] ==
-                                                     "SystemBoard")
-                                        {
-                                            const std::string* value =
-                                                std::get_if<std::string>(
-                                                    &property.second);
-                                            if (value == nullptr)
-                                            {
-                                                BMCWEB_LOG_DEBUG(
-                                                    "Null value returned "
-                                                    "Product Extra");
-                                                messages::internalError(
-                                                    aResp->res);
-                                                return;
-                                            }
-                                            vendorDataArray.emplace_back(
-                                                *value);
-                                        }
-                                        else if (property.first.find(
-                                                     "CHASSIS_INFO_AM") !=
-                                                     std::string::npos &&
-                                                 assembly["PhysicalContext"] ==
-                                                     "Chassis")
-                                        {
-                                            const std::string* value =
-                                                std::get_if<std::string>(
-                                                    &property.second);
-                                            if (value == nullptr)
-                                            {
-                                                BMCWEB_LOG_DEBUG(
-                                                    "Null value returned "
-                                                    "Product Extra");
-                                                messages::internalError(
-                                                    aResp->res);
-                                                return;
-                                            }
-                                            vendorDataArray.emplace_back(
-                                                *value);
-                                        }
-                                    }
-                                }
+                                BMCWEB_LOG_DEBUG(
+                                    "Non-string assembly OEM data");
+                                messages::internalError(aResp->res);
                             }
                         },
                         fruObject, fruPath, "org.freedesktop.DBus.Properties",
@@ -3359,8 +3365,6 @@ inline void insertSorted(nlohmann::json& arr, const nlohmann::json& element,
 // the element, for arrays whose elements are renumbered after each insert.
 // keys must stay parallel to arr; non-numeric ids sort last. The D-Bus path
 // makes equal ids deterministic regardless of reply order.
-using AssemblySortKey = std::pair<uint64_t, std::string>;
-
 inline void insertSortedById(nlohmann::json& arr,
                              std::vector<AssemblySortKey>& keys,
                              const std::string& id, const std::string& objPath,

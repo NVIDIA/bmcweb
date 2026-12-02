@@ -43,8 +43,8 @@ using AssemblySortKeys = std::vector<nvidia_chassis_utils::AssemblySortKey>;
  * @param[in]       service     D-Bus service to query.
  * @param[in]       objPath     D-Bus object to query.
  * @param[in]       chassisId   Chassis that contains the assembly.
- * @param[in]       sortKeys    D-Bus ids of the Assemblies elements, in array
- *                              order; shared by the whole response.
+ * @param[in]       sortKeys    Sort keys and D-Bus paths in array order;
+ *                              shared by the whole response.
  */
 inline void updateAssemblies(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
@@ -233,7 +233,7 @@ inline void updateAssemblies(
             {
                 // Assembly OEM properties if exist, search by association
                 redfish::nvidia_chassis_utils::getOemAssemblyAssert(
-                    asyncResp, id, objPath);
+                    asyncResp, objPath, sortKeys);
             }
         });
 }
