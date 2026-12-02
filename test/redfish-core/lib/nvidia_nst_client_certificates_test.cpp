@@ -7,6 +7,7 @@
 #include "app.hpp"
 #include "async_resp.hpp"
 #include "http_request.hpp"
+#include "http_response.hpp"
 #include "nvidia_nst_client_certificates.hpp"
 
 #include <boost/beast/http/status.hpp>
