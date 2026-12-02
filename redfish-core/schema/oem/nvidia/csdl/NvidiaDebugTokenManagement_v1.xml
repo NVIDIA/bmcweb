@@ -394,6 +394,28 @@
             </Collection>
           </Annotation>
         </Member>
+        <Member Name="SMA">
+          <Annotation Term="OData.Description" String="SMA firmware debug unlock subtype under the SMA debug firmware unlock token type."/>
+          <Annotation Term="Redfish.Revisions">
+            <Collection>
+              <Record>
+                <PropertyValue Property="Kind" EnumMember="Redfish.RevisionKind/Added"/>
+                <PropertyValue Property="Version" String="v1_3_0"/>
+              </Record>
+            </Collection>
+          </Annotation>
+        </Member>
+        <Member Name="CPLD">
+          <Annotation Term="OData.Description" String="CPLD firmware debug unlock subtype under the SMA debug firmware unlock token type."/>
+          <Annotation Term="Redfish.Revisions">
+            <Collection>
+              <Record>
+                <PropertyValue Property="Kind" EnumMember="Redfish.RevisionKind/Added"/>
+                <PropertyValue Property="Version" String="v1_3_0"/>
+              </Record>
+            </Collection>
+          </Annotation>
+        </Member>
         <Member Name="ECCPoisonDisable">
           <Annotation Term="OData.Description" String="ECCPoisonDisable token subtype."/>
         </Member>
@@ -893,6 +915,10 @@
     <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaDebugTokenManagement.v1_2_0">
       <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
       <EntityType Name="NvidiaDebugTokenManagement" BaseType="NvidiaDebugTokenManagement.v1_1_0.NvidiaDebugTokenManagement"/>
+    </Schema>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="NvidiaDebugTokenManagement.v1_3_0">
+      <Annotation Term="Redfish.OwningEntity" String="NVIDIA"/>
+      <EntityType Name="NvidiaDebugTokenManagement" BaseType="NvidiaDebugTokenManagement.v1_2_0.NvidiaDebugTokenManagement"/>
     </Schema>
   </edmx:DataServices>
 </edmx:Edmx>
