@@ -305,6 +305,35 @@ inline nlohmann::json enterDOTRecovery(std::string_view arg1)
         redfish::registries::NvidiaUpdate::Index::enterDOTRecovery, args);
 }
 
+inline nlohmann::json forceRecoveryPowerOffRequired(std::string_view arg1)
+{
+    std::array<std::string_view, 1> args{arg1};
+    return getLogNvidia(
+        redfish::registries::NvidiaUpdate::Index::forceRecoveryPowerOffRequired,
+        args);
+}
+
+inline void forceRecoveryPowerOffRequired(crow::Response& res,
+                                          std::string_view arg1)
+{
+    res.result(boost::beast::http::status::conflict);
+    addMessageToErrorJson(res.jsonValue, forceRecoveryPowerOffRequired(arg1));
+}
+
+inline nlohmann::json forceRecoveryPowerOnRequired(std::string_view arg1)
+{
+    std::array<std::string_view, 1> args{arg1};
+    return getLogNvidia(
+        redfish::registries::NvidiaUpdate::Index::forceRecoveryPowerOnRequired,
+        args);
+}
+
+inline void forceRecoveryPowerOnRequired(crow::Response& res,
+                                         std::string_view arg1)
+{
+    addMessageToJsonRoot(res.jsonValue, forceRecoveryPowerOnRequired(arg1));
+}
+
 inline nlohmann::json bmcDriverErrorsDetected(
     std::string_view arg1, std::string_view arg2, std::string_view arg3)
 {
