@@ -267,6 +267,69 @@ inline bool directJsonAllowed(const crow::Request& req,
            preferred != ContentType::HTML && preferred != ContentType::CBOR;
 }
 
+// The MetricReport as an nlohmann tree; serializeShmemReportDirect() must
+// produce what this tree dumps to
+template <typename Values>
+inline void buildShmemReportTree(
+    nlohmann::json& json, std::string_view metricId, const Values& values,
+    uint64_t requestTimestamp, bool oemReport, int64_t sensingIntervalMs,
+    int64_t staleLimitMs)
+{
+    json["@odata.type"] = "#MetricReport.v1_4_2.MetricReport";
+    std::string metricUri = "/redfish/v1/TelemetryService/MetricReports/";
+    metricUri += metricId;
+    json["@odata.id"] = metricUri;
+    json["Id"] = metricId;
+    json["Name"] = metricId;
+    std::string metricDefinitionUri =
+        "/redfish/v1/TelemetryService/MetricReportDefinitions/";
+    metricDefinitionUri += metricId;
+    json["MetricReportDefinition"]["@odata.id"] = metricDefinitionUri;
+    nlohmann::json& resArray = json["MetricValues"];
+    nlohmann::json thisMetric = nlohmann::json::object();
+
+    if (oemReport)
+    {
+        json["Oem"]["Nvidia"]["@odata.type"] =
+            "#NvidiaMetricReport.v1_0_0.NvidiaMetricReport";
+        json["Oem"]["Nvidia"]["SensingIntervalMilliseconds"] =
+            sensingIntervalMs;
+    }
+
+    for (const auto& e : values)
+    {
+        nlohmann::json& metricValue = thisMetric["MetricValue"];
+        if (e.sensorValue == "nan")
+        {
+            metricValue = nullptr;
+        }
+        else
+        {
+            metricValue = e.sensorValue;
+        }
+        thisMetric["Timestamp"] = e.timestampStr;
+        thisMetric["MetricProperty"] = e.metricProperty;
+
+        if (oemReport)
+        {
+            thisMetric["Oem"]["Nvidia"]["@odata.type"] =
+                "#NvidiaMetricReport.v1_0_0.NvidiaMetricReport";
+            thisMetric["Oem"]["Nvidia"]["MetricValueStale"] = true;
+
+            if (requestTimestamp != 0 && !metricValue.is_null())
+            {
+                int64_t freshness =
+                    static_cast<int64_t>(requestTimestamp - e.timestamp);
+                if (freshness <= staleLimitMs)
+                {
+                    thisMetric["Oem"]["Nvidia"]["MetricValueStale"] = false;
+                }
+            }
+        }
+        resArray.push_back(thisMetric);
+    }
+}
+
 inline void getShmemPlatformMetrics(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& metricId, const uint64_t& requestTimestamp = 0,
@@ -295,65 +358,11 @@ inline void getShmemPlatformMetrics(
                 return;
             }
         }
-        asyncResp->res.jsonValue["@odata.type"] =
-            "#MetricReport.v1_4_2.MetricReport";
-        std::string metricUri = "/redfish/v1/TelemetryService/MetricReports/";
-        metricUri += metricId;
-        asyncResp->res.jsonValue["@odata.id"] = metricUri;
-        asyncResp->res.jsonValue["Id"] = metricId;
-        asyncResp->res.jsonValue["Name"] = metricId;
-        std::string metricDefinitionUri =
-            "/redfish/v1/TelemetryService/MetricReportDefinitions";
-        metricDefinitionUri += "/";
-        metricDefinitionUri += metricId;
-        asyncResp->res.jsonValue["MetricReportDefinition"]["@odata.id"] =
-            metricDefinitionUri;
-        nlohmann::json& resArray = asyncResp->res.jsonValue["MetricValues"];
-        nlohmann::json thisMetric = nlohmann::json::object();
-
-        if (isOemPlatformMetricsReport(metricId))
-        {
-            asyncResp->res.jsonValue["Oem"]["Nvidia"]["@odata.type"] =
-                "#NvidiaMetricReport.v1_0_0.NvidiaMetricReport";
-            asyncResp->res
-                .jsonValue["Oem"]["Nvidia"]["SensingIntervalMilliseconds"] =
-                BMCWEB_PLATFORM_METRICS_SENSING_INTERVAL;
-        }
-
-        for (const auto& e : values)
-        {
-            nlohmann::json& metricValue = thisMetric["MetricValue"];
-            if (e.sensorValue == "nan")
-            {
-                metricValue = nullptr;
-            }
-            else
-            {
-                metricValue = e.sensorValue;
-            }
-            thisMetric["Timestamp"] = e.timestampStr;
-            thisMetric["MetricProperty"] = e.metricProperty;
-
-            if (isOemPlatformMetricsReport(metricId))
-            {
-                thisMetric["Oem"]["Nvidia"]["@odata.type"] =
-                    "#NvidiaMetricReport.v1_0_0.NvidiaMetricReport";
-                thisMetric["Oem"]["Nvidia"]["MetricValueStale"] = true;
-
-                if (requestTimestamp != 0 && !metricValue.is_null())
-                {
-                    int64_t freshness =
-                        static_cast<int64_t>(requestTimestamp - e.timestamp);
-                    if (freshness <= BMCWEB_STALESENSOR_UPPER_LIMIT_MILISECOND)
-                    {
-                        thisMetric["Oem"]["Nvidia"]["MetricValueStale"] = false;
-                    }
-                    // enable this line for sensor age calculation
-                    // thisMetric["Oem"]["Nvidia"]["FreshnessInms"] = freshness;
-                }
-            }
-            resArray.push_back(thisMetric);
-        }
+        buildShmemReportTree(
+            asyncResp->res.jsonValue, metricId, values, requestTimestamp,
+            isOemPlatformMetricsReport(metricId),
+            static_cast<int64_t>(BMCWEB_PLATFORM_METRICS_SENSING_INTERVAL),
+            static_cast<int64_t>(BMCWEB_STALESENSOR_UPPER_LIMIT_MILISECOND));
 #endif
     }
     catch (const std::exception& e)

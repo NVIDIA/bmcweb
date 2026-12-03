@@ -5,12 +5,15 @@
 #include "shmem_utils.hpp"
 #include "utils/hex_utils.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <regex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -228,6 +231,73 @@ TEST(ShmemUtils, PortExtractionMatchesPreviousRegexBehavior)
         EXPECT_EQ(actual.value().id, stringToInt64(match[2].str()).value_or(0))
             << property;
     }
+}
+
+struct TestMetricValue
+{
+    std::string metricProperty;
+    std::string sensorValue;
+    std::string timestampStr;
+    uint64_t timestamp = 0;
+};
+
+std::string treeText(std::string_view id,
+                     const std::vector<TestMetricValue>& values,
+                     uint64_t requestTimestamp, bool oem)
+{
+    nlohmann::json json;
+    buildShmemReportTree(json, id, values, requestTimestamp, oem, 500, 1000);
+    return json.dump(2, ' ', true, nlohmann::json::error_handler_t::replace);
+}
+
+std::optional<std::string> directText(
+    std::string_view id, const std::vector<TestMetricValue>& values,
+    uint64_t requestTimestamp, bool oem)
+{
+    return serializeShmemReportDirect(id, values, requestTimestamp, oem, 500,
+                                      1000);
+}
+
+TEST(ShmemUtils, DirectReportMatchesTree)
+{
+    const std::vector<std::vector<TestMetricValue>> cases = {
+        {},
+        {{"/redfish/v1/Chassis/A/Sensors/T", "42.5",
+          "2026-12-03T10:00:00.123+00:00", 5000}},
+        {{"/p/nan", "nan", "t", 5000},
+         {"/p/empty", "", "", 0},
+         {"/p/esc", "q\"b\\s/\b\f\n\r\t", "t", 4500},
+         {"/p/ctl", std::string("\x01\x1f\x7f", 3), "t", 3000},
+         {"/p/stale", "1", "t", 1000},
+         {"/p/future", "1", "t", 9000}},
+    };
+    for (const auto& values : cases)
+    {
+        for (const bool oem : {false, true})
+        {
+            for (const uint64_t now : {uint64_t{0}, uint64_t{5000}})
+            {
+                std::optional<std::string> direct = directText(
+                    "PlatformEnvironmentMetrics_0", values, now, oem);
+                ASSERT_TRUE(direct.has_value());
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                EXPECT_EQ(*direct, treeText("PlatformEnvironmentMetrics_0",
+                                            values, now, oem));
+            }
+        }
+    }
+}
+
+TEST(ShmemUtils, DirectReportDeclinesNonAscii)
+{
+    const std::vector<TestMetricValue> values = {
+        {"/p/utf8",
+         "\xc2\xb0"
+         "C",
+         "t", 0}};
+    EXPECT_FALSE(directText("R", values, 0, false).has_value());
+    const std::vector<TestMetricValue> badUtf8 = {{"/p/bad", "\xff", "t", 0}};
+    EXPECT_FALSE(directText("R", badUtf8, 0, false).has_value());
 }
 
 } // namespace
