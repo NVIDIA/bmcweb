@@ -16,15 +16,122 @@
  */
 #pragma once
 
+#include "app.hpp"
+#include "async_resp.hpp"
 #include "dbus_utility.hpp"
+#include "error_messages.hpp"
+#include "http_request.hpp"
+#include "logging.hpp"
+#include "nvidia_messages.hpp"
+#include "query.hpp"
+#include "registries/privilege_registry.hpp"
 #include "utils/json_utils.hpp"
 
+#include <systemd/sd-bus.h>
+
 #include <boost/system/error_code.hpp>
+#include <sdbusplus/message.hpp>
+
+#include <array>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
 
 namespace redfish
 {
 namespace nvidia_oem_chassis_recovery
 {
+
+/**
+ * Maps a SetRecoveryMode D-Bus error to the response. ResourceNotFound: the
+ * chassis is on and the GPU recovery controller did not answer OCP force
+ * recovery; power off and retry.
+ */
+inline void handleSetRecoveryModeError(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& chassisId, std::string_view errorName)
+{
+    if (errorName == "xyz.openbmc_project.Common.Error.ResourceNotFound")
+    {
+        messages::forceRecoveryPowerOffRequired(asyncResp->res, chassisId);
+        return;
+    }
+    BMCWEB_LOG_ERROR("SetRecoveryMode for {} failed: {}", chassisId, errorName);
+    messages::internalError(asyncResp->res);
+}
+
+/**
+ * Responds to a successful SetRecoveryMode with the next step for the client,
+ * from the chassis power state read after the call (the current state, not
+ * the one the service saw): Off means power on to continue the recovery (the
+ * service asserts the GPU recovery line when the chassis is off); anything
+ * else is Base Success (the device was put into recovery mode now).
+ */
+inline void handleSetRecoveryModeSuccess(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& chassisId, const boost::system::error_code& ec,
+    std::string_view powerState)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_WARNING(
+            "SetRecoveryMode for {} succeeded; chassis power state unknown: {}",
+            chassisId, ec.message());
+    }
+    else if (powerState == "xyz.openbmc_project.State.Chassis.PowerState.Off")
+    {
+        messages::forceRecoveryPowerOnRequired(asyncResp->res, chassisId);
+        return;
+    }
+    messages::success(asyncResp->res);
+}
+
+/**
+ * Reads the current power state of the first chassis state object, the one
+ * the recovery service follows, and responds to a successful SetRecoveryMode.
+ */
+inline void afterSetRecoveryMode(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& chassisId)
+{
+    constexpr std::array<std::string_view, 1> interfaces{
+        "xyz.openbmc_project.State.Chassis"};
+    dbus::utility::getSubTree(
+        "/xyz/openbmc_project/state", 0, interfaces,
+        [asyncResp,
+         chassisId](const boost::system::error_code& ec,
+                    const dbus::utility::MapperGetSubTreeResponse& subtree) {
+            if (ec || subtree.empty() || subtree.front().second.empty())
+            {
+                BMCWEB_LOG_WARNING(
+                    "SetRecoveryMode for {} succeeded; no chassis state object",
+                    chassisId);
+                messages::success(asyncResp->res);
+                return;
+            }
+            dbus::utility::getProperty<std::string>(
+                subtree.front().second.front().first, subtree.front().first,
+                "xyz.openbmc_project.State.Chassis", "CurrentPowerState",
+                [asyncResp, chassisId](const boost::system::error_code& ec2,
+                                       const std::string& powerState) {
+                    handleSetRecoveryModeSuccess(asyncResp, chassisId, ec2,
+                                                 powerState);
+                });
+        });
+}
+
+/** Returns the D-Bus error name of a failed method reply, or "". */
+inline std::string_view dbusErrorName(const sdbusplus::message_t& msg)
+{
+    const sd_bus_error* error = msg.get_error();
+    if (error == nullptr || error->name == nullptr)
+    {
+        return {};
+    }
+    return error->name;
+}
 
 inline void afterSetRecoveryModeInterfacesFound(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
@@ -76,16 +183,15 @@ inline void afterSetRecoveryModeInterfacesFound(
 
     sdbusplus::object_path path(objectPath);
     dbus::utility::async_method_call(
-        [asyncResp](const boost::system::error_code& ec2) {
+        [asyncResp, chassisId](const boost::system::error_code& ec2,
+                               const sdbusplus::message_t& msg) {
             if (ec2)
             {
-                BMCWEB_LOG_ERROR(
-                    "Failed to call SetRecoveryMode D-Bus method: {}",
-                    ec2.message());
-                messages::internalError(asyncResp->res);
+                handleSetRecoveryModeError(asyncResp, chassisId,
+                                           dbusErrorName(msg));
                 return;
             }
-            messages::success(asyncResp->res);
+            afterSetRecoveryMode(asyncResp, chassisId);
         },
         service, path, "com.nvidia.SetRecoveryMode", "SetRecoveryMode");
 }

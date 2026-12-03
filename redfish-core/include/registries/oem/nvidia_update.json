@@ -248,6 +248,24 @@
             "Resolution": "None.",
             "Severity": "Critical"
         },
+        "ForceRecoveryPowerOffRequired": {
+            "Description": "Indicates that force recovery could not put the component into recovery mode while the system is powered on.",
+            "Message": "Force recovery of '%1' failed while the system is powered on.",
+            "MessageSeverity": "Warning",
+            "NumberOfArgs": 1,
+            "ParamTypes": ["string"],
+            "Resolution": "Power off the system with a DC power-off, preferably a graceful shutdown, keep AC power on, and request force recovery again.",
+            "Severity": "Warning"
+        },
+        "ForceRecoveryPowerOnRequired": {
+            "Description": "Indicates that the component is set to enter recovery mode the next time the system is powered on.",
+            "Message": "Force recovery of '%1' is set.",
+            "MessageSeverity": "OK",
+            "NumberOfArgs": 1,
+            "ParamTypes": ["string"],
+            "Resolution": "Power on the system to continue the recovery.",
+            "Severity": "OK"
+        },
         "RecoveryStarted": {
             "Description": "Indicates that recovery has started on a component",
             "Message": "Firmware Recovery Started on %1.",
