@@ -113,6 +113,53 @@ TEST(AssemblySortById, RepeatedIdsUseObjectPathToBreakTies)
     EXPECT_EQ(assemblies[1]["PayloadPath"], "/path/Product0");
 }
 
+TEST(EmbeddedProcessorOSState, UnspecifiedOmitsProperty)
+{
+    auto response = std::make_shared<bmcweb::AsyncResp>();
+    afterGetEmbeddedProcessorOSState(
+        response, "/state/arm", {},
+        "xyz.openbmc_project.State.Boot.Progress.ProgressStages.Unspecified");
+    EXPECT_FALSE(response->res.jsonValue.contains(
+        nlohmann::json::json_pointer("/Oem/Nvidia/EmbeddedProcessorOSState")));
+    EXPECT_EQ(response->res.result(), boost::beast::http::status::ok);
+}
+
+TEST(EmbeddedProcessorOSState, ValidResetAndRunningRemainStates)
+{
+    for (const std::string state : {"ResetBootROM", "OSRunning"})
+    {
+        auto response = std::make_shared<bmcweb::AsyncResp>();
+        afterGetEmbeddedProcessorOSState(
+            response, "/state/arm", {},
+            "xyz.openbmc_project.State.Boot.Progress.ProgressStages." + state);
+        EXPECT_EQ(response->res
+                      .jsonValue["Oem"]["Nvidia"]["EmbeddedProcessorOSState"],
+                  state);
+        EXPECT_EQ(response->res.result(), boost::beast::http::status::ok);
+    }
+}
+
+TEST(EmbeddedProcessorOSState, PropertyReadErrorRemainsInternalError)
+{
+    auto response = std::make_shared<bmcweb::AsyncResp>();
+    afterGetEmbeddedProcessorOSState(
+        response, "/state/arm",
+        boost::system::errc::make_error_code(boost::system::errc::io_error),
+        "xyz.openbmc_project.State.Boot.Progress.ProgressStages.Unspecified");
+    EXPECT_EQ(response->res.result(),
+              boost::beast::http::status::internal_server_error);
+}
+
+TEST(EmbeddedProcessorOSState, UnrecognizedStateRemainsInternalError)
+{
+    auto response = std::make_shared<bmcweb::AsyncResp>();
+    afterGetEmbeddedProcessorOSState(
+        response, "/state/arm", {},
+        "xyz.openbmc_project.State.Boot.Progress.ProgressStages.UnknownValue");
+    EXPECT_EQ(response->res.result(),
+              boost::beast::http::status::internal_server_error);
+}
+
 constexpr const char* hostNetworkAccessPath =
     "/xyz/openbmc_project/control/host0/HostManagementNetworkAccess";
 

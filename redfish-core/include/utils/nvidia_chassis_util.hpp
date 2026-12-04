@@ -2752,6 +2752,36 @@ inline std::string dbusToEmbeddedProcessorOSState(
     return "";
 }
 
+inline void afterGetEmbeddedProcessorOSState(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& osStatePath, const boost::system::error_code& ecProp,
+    const std::string& bootProgress)
+{
+    if (ecProp)
+    {
+        BMCWEB_LOG_ERROR("BootProgress getProperty error for {}: {}",
+                         osStatePath, ecProp.message());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    if (bootProgress ==
+        "xyz.openbmc_project.State.Boot.Progress.ProgressStages.Unspecified")
+    {
+        // Unspecified D-Bus values are omitted from the Redfish response.
+        return;
+    }
+    const std::string rfState = dbusToEmbeddedProcessorOSState(bootProgress);
+    if (rfState.empty())
+    {
+        BMCWEB_LOG_ERROR("Unknown BootProgress state for {}: {}", osStatePath,
+                         bootProgress);
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    asyncResp->res.jsonValue["Oem"]["Nvidia"]["EmbeddedProcessorOSState"] =
+        rfState;
+}
+
 inline void getEmbeddedProcessorOSState(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& chassisObjPath)
@@ -2788,32 +2818,8 @@ inline void getEmbeddedProcessorOSState(
                         *crow::connections::systemBus, service, osStatePath,
                         "xyz.openbmc_project.State.Boot.Progress",
                         "BootProgress",
-                        [asyncResp,
-                         osStatePath](const boost::system::error_code& ecProp,
-                                      const std::string& bootProgress) {
-                            if (ecProp)
-                            {
-                                BMCWEB_LOG_ERROR(
-                                    "BootProgress getProperty error for {}: {}",
-                                    osStatePath, ecProp.message());
-                                messages::internalError(asyncResp->res);
-                                return;
-                            }
-                            const std::string rfState =
-                                dbusToEmbeddedProcessorOSState(bootProgress);
-                            if (rfState.empty())
-                            {
-                                BMCWEB_LOG_ERROR(
-                                    "Unknown BootProgress state for {}: {}",
-                                    osStatePath, bootProgress);
-                                messages::internalError(asyncResp->res);
-                                return;
-                            }
-                            asyncResp->res
-                                .jsonValue["Oem"]["Nvidia"]
-                                          ["EmbeddedProcessorOSState"] =
-                                rfState;
-                        });
+                        std::bind_front(afterGetEmbeddedProcessorOSState,
+                                        asyncResp, osStatePath));
                 });
         });
 }
