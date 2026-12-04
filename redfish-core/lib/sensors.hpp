@@ -2096,6 +2096,15 @@ inline void getSensorData(
                         path += "/";
                         path += sensorName;
                         sensorsAsyncResp->addMetadata(*sensorJson, path);
+
+                        // Same as the individual Sensor GET.
+                        if (sensorsAsyncResp->efficientExpand &&
+                            chassisSubNode ==
+                                sensor_utils::ChassisSubNode::sensorsNode)
+                        {
+                            nvidia_sensor_utils::completeExpandedMember(
+                                sensorsAsyncResp->asyncResp, path);
+                        }
                     }
                 }
                 if (sensorsAsyncResp.use_count() == 1)
