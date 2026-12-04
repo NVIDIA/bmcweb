@@ -6,9 +6,12 @@
 #include "mutual_tls_private.hpp"
 #include "sessions.hpp"
 
+#include <pwd.h>
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -30,6 +33,20 @@ extern "C"
 
 #include <memory>
 #include <string_view>
+
+std::function<bool(std::string_view)>& mtlsUserExistsHook()
+{
+    static std::function<bool(std::string_view)> hook =
+        [](std::string_view user) {
+            // Passwd/NSS lookup only. It does not check that
+            // phosphor-user-manager manages the account, or that the
+            // account is enabled and not locked.
+            std::string name(user);
+            // NOLINTNEXTLINE(concurrency-mt-unsafe)
+            return getpwnam(name.c_str()) != nullptr;
+        };
+    return hook;
+}
 
 std::string getCommonNameFromCert(X509* cert)
 {
@@ -175,7 +192,7 @@ std::string getUsernameFromCert(X509* cert)
     }
 }
 
-std::shared_ptr<persistent_data::UserSession> verifyMtlsUser(
+std::shared_ptr<persistent_data::MtlsSessionGuard> verifyMtlsUser(
     const boost::asio::ip::address& clientIp,
     boost::asio::ssl::verify_context& ctx)
 {
@@ -237,8 +254,27 @@ std::shared_ptr<persistent_data::UserSession> verifyMtlsUser(
         return nullptr;
     }
 
-    std::string unsupportedClientId;
-    return persistent_data::SessionStore::getInstance().generateUserSession(
-        sslUser, clientIp, unsupportedClientId,
-        persistent_data::SessionType::MutualTLS);
+    // getpwnam() sees only the text before an embedded NUL, while the
+    // session would be created for the full string. Reject so the account
+    // checked is exactly the one the session is created for.
+    if (sslUser.find('\0') != std::string::npos)
+    {
+        BMCWEB_LOG_WARNING(
+            "mTLS certificate user contains an embedded NUL byte");
+        return nullptr;
+    }
+
+    // Refuse before creating any session record: a cert whose user has no
+    // account must not leave a ghost session (empty role) behind.
+    if (!mtlsUserExistsHook()(sslUser))
+    {
+        BMCWEB_LOG_WARNING("mTLS certificate user {} has no local account",
+                           sslUser);
+        return nullptr;
+    }
+
+    // The session is not in the store yet. It is registered after the first
+    // successful GetUserInfo, so a disabled or locked account, or a
+    // connection that closes first, leaves no session behind.
+    return persistent_data::SessionStore::createMtlsGuard(sslUser, clientIp);
 }

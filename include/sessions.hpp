@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace persistent_data
@@ -258,6 +259,8 @@ struct AuthConfigMethods
     }
 };
 
+class MtlsSessionGuard;
+
 class SessionStore
 {
   public:
@@ -266,33 +269,13 @@ class SessionStore
         const std::optional<std::string>& clientId, SessionType sessionType,
         bool isConfigureSelfOnly = false)
     {
-        // Only need csrf tokens for cookie based auth, token doesn't matter
-        std::string sessionToken =
-            bmcweb::getRandomIdOfLength(sessionTokenSize);
-        std::string csrfToken = bmcweb::getRandomIdOfLength(sessionTokenSize);
-        std::string uniqueId = bmcweb::getRandomIdOfLength(10);
-
-        //
-        if (sessionToken.empty() || csrfToken.empty() || uniqueId.empty())
+        std::shared_ptr<UserSession> session = buildUserSession(
+            username, clientIp, clientId, sessionType, isConfigureSelfOnly);
+        if (session == nullptr)
         {
-            BMCWEB_LOG_ERROR("Failed to generate session tokens");
             return nullptr;
         }
-
-        auto session = std::make_shared<UserSession>(UserSession{
-            uniqueId,
-            sessionToken,
-            std::string(username),
-            csrfToken,
-            clientId,
-            redfish::ip_util::toString(clientIp),
-            std::chrono::steady_clock::now(),
-            sessionType,
-            false,
-            isConfigureSelfOnly,
-            "",
-            {}});
-        auto it = authTokens.emplace(sessionToken, session);
+        auto it = authTokens.emplace(session->sessionToken, session);
         // Only need to write to disk if session isn't about to be destroyed.
         needWrite = sessionType != SessionType::Basic &&
                     sessionType != SessionType::MutualTLS;
@@ -334,8 +317,18 @@ class SessionStore
     void removeSession(const std::shared_ptr<UserSession>& session)
     {
         authTokens.erase(session->sessionToken);
+        mtlsRefCounts.erase(session->sessionToken);
         needWrite = true;
     }
+
+    // Returns a guard holding a new, unregistered MutualTLS session for
+    // (username, clientIp). Nothing is added to the store and no refcount is
+    // touched until MtlsSessionGuard::registerSession() is called, which
+    // happens after the first successful GetUserInfo. A connection that is
+    // refused or closes before then leaves no session behind. Returns nullptr
+    // if the session could not be created. Defined after MtlsSessionGuard.
+    static std::shared_ptr<MtlsSessionGuard> createMtlsGuard(
+        std::string_view username, const boost::asio::ip::address& clientIp);
 
     std::vector<std::string> getAllUniqueIds()
     {
@@ -452,6 +445,7 @@ class SessionStore
                 if (timeNow - authTokensIt->second->lastUpdated >=
                     timeoutInSeconds)
                 {
+                    mtlsRefCounts.erase(authTokensIt->first);
                     authTokensIt = authTokens.erase(authTokensIt);
 
                     needWrite = true;
@@ -473,6 +467,8 @@ class SessionStore
     std::unordered_map<std::string, std::shared_ptr<UserSession>,
                        std::hash<std::string>, bmcweb::ConstantTimeCompare>
         authTokens;
+    // Live connection count per MutualTLS session, keyed by session token.
+    std::unordered_map<std::string, size_t> mtlsRefCounts;
 
     std::chrono::time_point<std::chrono::steady_clock> lastTimeoutUpdate;
     bool needWrite{false};
@@ -480,7 +476,172 @@ class SessionStore
     AuthConfigMethods authMethodsConfig;
 
   private:
+    friend class MtlsSessionGuard;
+
     SessionStore() : timeoutInSeconds(1800) {}
+
+    // Drops one reference; removes the session when the last connection
+    // using it goes away. Only MtlsSessionGuard calls this.
+    void releaseMtlsSession(const std::shared_ptr<UserSession>& session)
+    {
+        if (session == nullptr)
+        {
+            return;
+        }
+        auto it = mtlsRefCounts.find(session->sessionToken);
+        if (it == mtlsRefCounts.end())
+        {
+            // Already expired and cleaned up by the timeout sweep.
+            return;
+        }
+        if (--it->second == 0)
+        {
+            mtlsRefCounts.erase(it);
+            removeSession(session);
+        }
+    }
+
+    // Builds a session without adding it to the store.
+    static std::shared_ptr<UserSession> buildUserSession(
+        std::string_view username, const boost::asio::ip::address& clientIp,
+        const std::optional<std::string>& clientId, SessionType sessionType,
+        bool isConfigureSelfOnly)
+    {
+        // Only need csrf tokens for cookie based auth, token doesn't matter
+        std::string sessionToken =
+            bmcweb::getRandomIdOfLength(sessionTokenSize);
+        std::string csrfToken = bmcweb::getRandomIdOfLength(sessionTokenSize);
+        std::string uniqueId = bmcweb::getRandomIdOfLength(10);
+
+        if (sessionToken.empty() || csrfToken.empty() || uniqueId.empty())
+        {
+            BMCWEB_LOG_ERROR("Failed to generate session tokens");
+            return nullptr;
+        }
+
+        return std::make_shared<UserSession>(UserSession{
+            uniqueId,
+            sessionToken,
+            std::string(username),
+            csrfToken,
+            clientId,
+            redfish::ip_util::toString(clientIp),
+            std::chrono::steady_clock::now(),
+            sessionType,
+            false,
+            isConfigureSelfOnly,
+            "",
+            {}});
+    }
+
+    // Adds a pending MutualTLS session to the store, or adopts the existing
+    // session for the same (username, clientIp) and bumps its refcount.
+    // Returns the session the connection must use from now on.
+    std::shared_ptr<UserSession> registerMtlsSession(
+        const std::shared_ptr<UserSession>& pending)
+    {
+        applySessionTimeouts();
+        for (const auto& [token, existing] : authTokens)
+        {
+            if (existing != nullptr &&
+                existing->sessionType == SessionType::MutualTLS &&
+                existing->username == pending->username &&
+                existing->clientIp == pending->clientIp)
+            {
+                existing->lastUpdated = std::chrono::steady_clock::now();
+                // The pending session was just populated from GetUserInfo;
+                // carry that over so the first request sees a valid role.
+                existing->userRole = pending->userRole;
+                existing->isConfigureSelfOnly = pending->isConfigureSelfOnly;
+                existing->userGroups = pending->userGroups;
+                ++mtlsRefCounts[token];
+                return existing;
+            }
+        }
+        authTokens.emplace(pending->sessionToken, pending);
+        mtlsRefCounts[pending->sessionToken] = 1;
+        return pending;
+    }
 };
+
+// Ties an mTLS session's lifetime to the connection(s) that use it. Share one
+// guard between a Connection and the HTTP2Connection it upgrades to, and with
+// upgraded WebSocket/SSE connections. The guard starts out holding an
+// unregistered session. registerSession() adds it to the store after the
+// first successful GetUserInfo. The session is released when the last owner is
+// destroyed, whichever close path (graceful, hard, http2, error) got there.
+class MtlsSessionGuard
+{
+    // Only SessionStore::createMtlsGuard() can create a guard.
+    struct PrivateKey
+    {
+        explicit PrivateKey() = default;
+    };
+
+  public:
+    MtlsSessionGuard(PrivateKey /*key*/,
+                     std::shared_ptr<UserSession> sessionIn) :
+        userSession(std::move(sessionIn))
+    {}
+    MtlsSessionGuard(const MtlsSessionGuard&) = delete;
+    MtlsSessionGuard& operator=(const MtlsSessionGuard&) = delete;
+    MtlsSessionGuard(MtlsSessionGuard&&) = delete;
+    MtlsSessionGuard& operator=(MtlsSessionGuard&&) = delete;
+    ~MtlsSessionGuard()
+    {
+        // Only a registered guard holds a reference to release.
+        if (registered)
+        {
+            SessionStore::getInstance().releaseMtlsSession(userSession);
+        }
+    }
+
+    // The session this connection should use. Before registerSession() it is
+    // the pending session. Afterwards it is the registered one, which may be
+    // shared with other connections from the same user and client IP.
+    const std::shared_ptr<UserSession>& session() const
+    {
+        return userSession;
+    }
+
+    bool isRegistered() const
+    {
+        return registered;
+    }
+
+    // Adds the session to the store, or adopts the existing session for the
+    // same user and client IP. Does nothing after the first call, so several
+    // HTTP/2 streams waiting on GetUserInfo register it once.
+    const std::shared_ptr<UserSession>& registerSession()
+    {
+        if (!registered)
+        {
+            userSession =
+                SessionStore::getInstance().registerMtlsSession(userSession);
+            registered = true;
+        }
+        return userSession;
+    }
+
+  private:
+    friend class SessionStore;
+    std::shared_ptr<UserSession> userSession;
+    bool registered{false};
+};
+
+inline std::shared_ptr<MtlsSessionGuard> SessionStore::createMtlsGuard(
+    std::string_view username, const boost::asio::ip::address& clientIp)
+{
+    // Same as before: an empty (not absent) client id, as mTLS has none.
+    const std::string unsupportedClientId;
+    std::shared_ptr<UserSession> session = buildUserSession(
+        username, clientIp, unsupportedClientId, SessionType::MutualTLS, false);
+    if (session == nullptr)
+    {
+        return nullptr;
+    }
+    return std::make_shared<MtlsSessionGuard>(MtlsSessionGuard::PrivateKey{},
+                                              std::move(session));
+}
 
 } // namespace persistent_data

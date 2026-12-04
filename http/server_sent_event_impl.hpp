@@ -7,6 +7,7 @@
 #include "io_context_singleton.hpp"
 #include "logging.hpp"
 #include "server_sent_event.hpp"
+#include "sessions.hpp"
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
@@ -62,6 +63,8 @@ class ConnectionImpl : public Connection
     void start(const Request& req)
     {
         BMCWEB_LOG_DEBUG("Starting SSE connection");
+        // Keep the mTLS session alive after the HTTP connection is gone.
+        mtlsGuard = req.mtlsGuard;
 
         res.set(boost::beast::http::field::content_type, "text/event-stream");
         boost::beast::http::response_serializer<BodyType>& serial =
@@ -276,6 +279,8 @@ class ConnectionImpl : public Connection
 
     std::function<void(Connection&, const Request&)> openHandler;
     std::function<void(Connection&)> closeHandler;
+    // Keeps the mTLS session alive while this connection is open.
+    std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuard;
 };
 } // namespace sse_socket
 } // namespace crow

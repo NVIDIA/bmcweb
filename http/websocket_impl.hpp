@@ -75,6 +75,8 @@ class ConnectionImpl : public Connection
     void start(const crow::Request& req)
     {
         BMCWEB_LOG_DEBUG("starting connection {}", logPtr(this));
+        // Keep the mTLS session alive after the HTTP connection is gone.
+        mtlsGuard = req.mtlsGuard;
 
         using bf = boost::beast::http::field;
         std::string protocolHeader{
@@ -358,6 +360,8 @@ class ConnectionImpl : public Connection
     std::function<void(Connection&, const std::string&)> closeHandler;
     std::function<void(Connection&)> errorHandler;
     std::shared_ptr<persistent_data::UserSession> session;
+    // Keeps the mTLS session alive while this connection is open.
+    std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuard;
 
     std::shared_ptr<Connection> selfOwned;
 };

@@ -23,6 +23,7 @@
 #include "openbmc_dbus_rest.hpp"
 #include "redfish.hpp"
 #include "redfish_aggregator.hpp"
+#include "sessions.hpp"
 #include "user_monitor.hpp"
 #include "vm_websocket.hpp"
 #include "watchdog.hpp"
@@ -52,6 +53,10 @@ static void setLogLevel(const std::string& logLevel)
 
 int run()
 {
+    // Construct SessionStore before the io_context so it is destroyed after
+    // it. Connections destroyed with the io_context release their mTLS
+    // sessions through the store.
+    persistent_data::SessionStore::getInstance();
     boost::asio::io_context& io = getIoContext();
     App app;
 

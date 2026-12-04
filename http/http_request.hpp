@@ -39,6 +39,9 @@ struct Request
     boost::asio::ip::address ipAddress;
 
     std::shared_ptr<persistent_data::UserSession> session;
+    // Set for mTLS connections. An upgraded WebSocket or SSE connection
+    // takes a copy so the mTLS session outlives the HTTP connection.
+    std::shared_ptr<persistent_data::MtlsSessionGuard> mtlsGuard;
 
     std::string userRole;
     // True when the matched route is a .streamInput() rule.
@@ -88,6 +91,7 @@ struct Request
         urlBase.clear();
         ipAddress = boost::asio::ip::address();
         session = nullptr;
+        mtlsGuard = nullptr;
         userRole = "";
         streamInputRoute = false;
     }

@@ -4,8 +4,13 @@
 
 #include <openssl/crypto.h>
 
+#include <functional>
 #include <string>
 #include <string_view>
+
+// Returns true if the certificate user maps to an existing local account.
+// Defaults to a passwd lookup; tests may replace it.
+std::function<bool(std::string_view)>& mtlsUserExistsHook();
 
 std::string getCommonNameFromCert(X509* cert);
 
