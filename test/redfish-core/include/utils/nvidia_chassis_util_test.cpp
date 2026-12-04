@@ -27,6 +27,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <string>
 #include <string_view>
@@ -910,9 +911,20 @@ TEST(NvidiaOemChassisMembers, MatchCsdl)
 
 TEST(AssemblySortKey, NumericIdsAndFallback)
 {
-    EXPECT_EQ(assemblySortKey("0"), 0U);
-    EXPECT_EQ(assemblySortKey("10"), 10U);
-    EXPECT_EQ(assemblySortKey(""), std::numeric_limits<uint64_t>::max());
+    nlohmann::json arr = nlohmann::json::array();
+    std::vector<AssemblySortKey> keys;
+    for (const std::string id : {"10", "", "12abc", "2"})
+    {
+        insertSortedById(arr, keys, id, "/assembly/" + id,
+                         nlohmann::json::object());
+    }
+    constexpr uint64_t last = std::numeric_limits<uint64_t>::max();
+    const std::vector<AssemblySortKey> expected = {
+        {2, "/assembly/2"},
+        {10, "/assembly/10"},
+        {last, "/assembly/"},
+        {last, "/assembly/12abc"}};
+    EXPECT_EQ(keys, expected);
 }
 
 // Same steps as updateAssemblies(): insert each reply by its D-Bus id and
@@ -946,28 +958,28 @@ TEST(AssemblyOemLookup, MatchesDbusIdInEveryReplyOrder)
 {
     const std::vector<std::vector<std::string>> idSets = {
         {"0", "1", "2"}, {"0", "2"}, {"1", "2", "3"}, {"0", "2", "10"}};
-    for (std::vector<std::string> ids : idSets)
+    for (const std::vector<std::string>& ids : idSets)
     {
-        std::ranges::sort(ids, {}, assemblySortKey);
-        std::vector<std::string> sorted = ids;
+        std::vector<std::size_t> order(ids.size());
+        std::iota(order.begin(), order.end(), 0);
         do
         {
             nlohmann::json arr = nlohmann::json::array();
             std::vector<AssemblySortKey> keys;
-            for (const std::string& id : ids)
+            for (std::size_t i : order)
             {
-                addAssemblyAndOem(arr, keys, id, "/assembly/Assembly" + id, id);
+                addAssemblyAndOem(arr, keys, ids[i],
+                                  "/assembly/Assembly" + ids[i], ids[i]);
             }
-            ASSERT_EQ(arr.size(), sorted.size());
+            ASSERT_EQ(arr.size(), ids.size());
             for (std::size_t idx = 0; idx < arr.size(); ++idx)
             {
-                const std::string name = "Assembly" + sorted[idx];
-                EXPECT_EQ(arr[idx]["Name"], name);
+                EXPECT_EQ(arr[idx]["Name"], "Assembly" + ids[idx]);
                 EXPECT_EQ(arr[idx]["MemberId"], std::to_string(idx));
                 EXPECT_EQ(arr[idx]["Oem"]["Nvidia"]["VendorData"],
-                          nlohmann::json::array({sorted[idx]}));
+                          nlohmann::json::array({ids[idx]}));
             }
-        } while (std::ranges::next_permutation(ids, {}, assemblySortKey).found);
+        } while (std::ranges::next_permutation(order).found);
     }
 }
 

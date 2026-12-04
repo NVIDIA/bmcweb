@@ -1667,17 +1667,6 @@ inline void setOemBaseboardChassisAssert(
         });
 }
 
-/**
- * @brief Turn an assembly D-Bus id ("0", "2", "10", ...) into the number
- * used to sort the Assemblies array. An id that is not a number sorts last.
- */
-inline uint64_t assemblySortKey(std::string_view id)
-{
-    uint64_t key = std::numeric_limits<uint64_t>::max();
-    std::from_chars(id.begin(), id.end(), key);
-    return key;
-}
-
 // Keep the source object path alongside the numeric sort key. Equal D-Bus ids
 // can share a sort key, but each assembly still has a unique object path.
 using AssemblySortKey = std::pair<uint64_t, std::string>;
