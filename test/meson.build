@@ -100,6 +100,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/nvidia_manager_logservices_journal_test.cpp',
     'redfish-core/lib/nvidia_memory_hbm_test.cpp',
     'redfish-core/lib/nvidia_multipart_update_test.cpp',
+    'redfish-core/lib/nvidia_nst_manifest_test.cpp',
     'redfish-core/lib/nvidia_nst_status_test.cpp',
     'redfish-core/lib/nvidia_nst_test.cpp',
     'redfish-core/lib/nvidia_oem_chassis_astra_test.cpp',

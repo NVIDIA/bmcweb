@@ -134,6 +134,7 @@
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "logging.hpp"
+#include "nvidia_nst_manifest.hpp"
 #include "nvidia_nst_status.hpp"
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
@@ -1267,6 +1268,19 @@ inline void requestRoutesNvidiaNst(App& app)
         .privileges(redfish::privileges::patchManager)
         .methods(boost::beast::http::verb::patch)(
             std::bind_front(nvidia_nst::handleNstPatch, std::ref(app)));
+    // Read-only sensor manifest and knob manifest views
+    // (nvidia_nst_manifest.hpp).
+    BMCWEB_ROUTE(app,
+                 "/redfish/v1/Managers/<str>/Oem/Nvidia/NST/SensorManifest/")
+        .privileges(redfish::privileges::getManager)
+        .methods(boost::beast::http::verb::get)(
+            std::bind_front(nvidia_nst_manifest::handleManifestGet,
+                            nvidia_nst_manifest::Kind::Sensor, std::ref(app)));
+    BMCWEB_ROUTE(app, "/redfish/v1/Managers/<str>/Oem/Nvidia/NST/KnobManifest/")
+        .privileges(redfish::privileges::getManager)
+        .methods(boost::beast::http::verb::get)(
+            std::bind_front(nvidia_nst_manifest::handleManifestGet,
+                            nvidia_nst_manifest::Kind::Knob, std::ref(app)));
     if constexpr (BMCWEB_NVIDIA_NST_SECURITY_POLICY)
     {
         requestRoutesSecurityPolicy(app,

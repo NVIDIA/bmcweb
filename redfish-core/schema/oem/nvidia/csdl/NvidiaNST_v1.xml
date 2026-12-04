@@ -96,6 +96,202 @@
           <Annotation Term="OData.LongDescription" String="This property shall contain the endpoint on which the NST gateway accepts in-system actuation connections, in the form `tcp://host:port`: the same host and port as `Telemetry`.  The `ActuationEndpoint` of every HMC and AMC behind this BMC shall equal this value."/>
         </Property>
       </ComplexType>
+
+      <!-- NST specification 1.5.1 section 15.4 (draft): the sensor manifest as the Manager's producers hold it. -->
+      <EntityType Name="SensorManifest" BaseType="Resource.v1_0_0.Resource">
+        <Annotation Term="OData.Description" String="Sensor type definitions, device schemas and the sensors of every device this Manager streams. Read-only; the ETag is the manifest version."/>
+        <Annotation Term="OData.LongDescription" String="This resource shall contain the NST sensor manifest of the Manager as defined in the NVIDIA Streaming Telemetry (NST) Protocol Specification release 1.5.1, section 15.4. Its ETag shall identify the manifest version and shall change only when the manifest changes."/>
+        <Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="false"/></Record></Annotation>
+        <Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="false"/></Record></Annotation>
+        <Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="false"/></Record></Annotation>
+        <Property Name="SensorTypes" Type="Collection(NvidiaNST.v1_0_0.SensorType)" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The sensor type definitions."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain one entry per sensor type that the sensors of this manifest refer to."/>
+        </Property>
+        <Property Name="DeviceSchemas" Type="Collection(NvidiaNST.v1_0_0.DeviceSchema)" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The device schemas."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain one entry per device schema that the devices of this manifest are instances of."/>
+        </Property>
+        <Property Name="Devices" Type="Collection(NvidiaNST.v1_0_0.Device)" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The devices this Manager streams, with their sensors."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain one entry per device that the producers of this Manager have registered."/>
+        </Property>
+      </EntityType>
+
+      <!-- NST specification 1.5.1 section 15.5 (draft): the knobs the Manager's producers announce. -->
+      <EntityType Name="KnobManifest" BaseType="Resource.v1_0_0.Resource">
+        <Annotation Term="OData.Description" String="The actuation knobs available through this Manager. Read-only; the ETag is the knob manifest version."/>
+        <Annotation Term="OData.LongDescription" String="This resource shall contain the NST knob manifest of the Manager as defined in the NVIDIA Streaming Telemetry (NST) Protocol Specification release 1.5.1, section 15.5."/>
+        <Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="false"/></Record></Annotation>
+        <Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="false"/></Record></Annotation>
+        <Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="false"/></Record></Annotation>
+        <Property Name="Knobs" Type="Collection(NvidiaNST.v1_0_0.Knob)" Nullable="false">
+          <Annotation Term="OData.Description" String="One entry per announced knob."/>
+        </Property>
+      </EntityType>
+
+      <ComplexType Name="SensorType">
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="OData.Description" String="One sensor type definition."/>
+        <Annotation Term="OData.LongDescription" String="This type shall describe one sensor type of the NST sensor manifest."/>
+        <Property Name="Id" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The sensor type identifier."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the identifier that the `SensorTypeId` of a sensor refers to."/>
+        </Property>
+        <Property Name="Unit" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The unit of the values."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the unit of the values of sensors of this type."/>
+        </Property>
+        <Property Name="Type" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The kind of quantity."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the kind of quantity sensors of this type report."/>
+        </Property>
+        <Property Name="DataType" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The data type of the values."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the data type in which the values of sensors of this type are carried."/>
+        </Property>
+        <Property Name="Description" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="A description of the sensor type."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain a description of this sensor type."/>
+        </Property>
+        <Property Name="Metadata" Type="NvidiaNST.v1_0_0.SensorTypeMetadata" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="Additional key and value pairs of the sensor type."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the additional key and value pairs the schema database carries for this sensor type; the object is empty when there are none."/>
+        </Property>
+      </ComplexType>
+
+      <ComplexType Name="SensorTypeMetadata" OpenType="true">
+        <Annotation Term="OData.AdditionalProperties" Bool="true"/>
+        <Annotation Term="OData.Description" String="Additional key and value pairs of a sensor type; the member names are the keys."/>
+        <Annotation Term="OData.LongDescription" String="This type shall contain the additional key and value pairs of a sensor type."/>
+        <Property Name="kind" Type="Edm.String">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The kind of value: reading, limit, margin or counter."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the kind of value sensors of this type report: `reading`, `limit`, `margin` or `counter`."/>
+        </Property>
+      </ComplexType>
+
+      <ComplexType Name="DeviceSchema">
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="OData.Description" String="One device schema."/>
+        <Annotation Term="OData.LongDescription" String="This type shall describe one device schema of the NST sensor manifest.  Only `Id` is always present; every other member is present when the schema database carries a value for it."/>
+        <Property Name="Id" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The device schema identifier."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the identifier that the `SchemaId` of a device refers to."/>
+        </Property>
+        <Property Name="Name" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The name of the device schema."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the name of this device schema.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+        <Property Name="Version" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The version of the device schema."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the version of this device schema.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+        <Property Name="Type" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The kind of device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the kind of device this schema describes.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+        <Property Name="Manufacturer" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The manufacturer of the device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the manufacturer of the devices of this schema.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+        <Property Name="Model" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The model of the device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the model of the devices of this schema.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+        <Property Name="HWRevision" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The hardware revision of the device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the hardware revision of the devices of this schema.  The property is omitted when the schema database carries no value for it."/>
+        </Property>
+      </ComplexType>
+
+      <ComplexType Name="Device">
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="OData.Description" String="One streamed device and its sensors."/>
+        <Annotation Term="OData.LongDescription" String="This type shall describe one device of the NST sensor manifest."/>
+        <Property Name="Id" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The device URN of the device as a UUIDv8."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the device URN of this device as a UUIDv8, as readings carry it."/>
+        </Property>
+        <Property Name="SchemaId" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The identifier of the device schema this device is an instance of."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the `Id` of an entry of `DeviceSchemas`."/>
+        </Property>
+        <Property Name="Sensors" Type="Collection(NvidiaNST.v1_0_0.Sensor)" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The sensors of the device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain one entry per sensor of this device."/>
+        </Property>
+      </ComplexType>
+
+      <ComplexType Name="Sensor">
+        <Annotation Term="OData.AdditionalProperties" Bool="false"/>
+        <Annotation Term="OData.Description" String="One sensor of a device."/>
+        <Annotation Term="OData.LongDescription" String="This type shall describe one sensor of a device of the NST sensor manifest."/>
+        <Property Name="SensorId" Type="Edm.Int64" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The sensor identifier, unique within the device."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the identifier of this sensor as readings carry it."/>
+        </Property>
+        <Property Name="SensorTypeId" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The identifier of the sensor type."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the `Id` of an entry of `SensorTypes`."/>
+        </Property>
+        <Property Name="Periodms" Type="Edm.Int64" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The reporting period in milliseconds."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the period, in milliseconds, at which this sensor is reported."/>
+        </Property>
+        <Property Name="Name" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The name of the sensor."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain the name of this sensor."/>
+        </Property>
+        <Property Name="Enabled" Type="Edm.Boolean" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="An indication of whether the sensor is enabled."/>
+          <Annotation Term="OData.LongDescription" String="This property shall indicate whether this sensor is enabled."/>
+        </Property>
+      </ComplexType>
+
+      <ComplexType Name="Knob">
+        <Property Name="Type" Type="NvidiaNST.v1_0_0.KnobType" Nullable="false">
+          <Annotation Term="OData.Description" String="The knob type (NST specification 1.5.1, section 14, `KnobType`)."/>
+        </Property>
+        <Property Name="DeviceUUIDv8" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Description" String="The device URN of the knob's device as a UUIDv8 (NST specification 1.5.1, section 12.1)."/>
+        </Property>
+        <Property Name="DeviceId" Type="Edm.String" Nullable="false">
+          <Annotation Term="OData.Description" String="The hardware identity the locator UUID is derived from (the device's reported UUID)."/>
+        </Property>
+        <Property Name="Index" Type="Edm.Int64" Nullable="false">
+          <Annotation Term="OData.Description" String="The locator index that selects one knob of this type on the device."/>
+        </Property>
+      </ComplexType>
+
+      <EnumType Name="KnobType">
+        <Member Name="CPUPower"><Annotation Term="OData.Description" String="CPU power limit in watts; the value is carried as the `CPUPowerKnob` table."/></Member>
+        <Member Name="GPUPower"><Annotation Term="OData.Description" String="GPU power limit in watts; the value is carried as the `GPUBasePowerWatts` table."/></Member>
+      </EnumType>
     </Schema>
   </edmx:DataServices>
 </edmx:Edmx>
