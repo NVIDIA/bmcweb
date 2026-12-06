@@ -398,6 +398,7 @@ struct PowerSupplyLookup
 {
     size_t pending = 0;
     bool found = false;
+    bool baseboard = false;
 };
 
 inline void afterGetPowerSupplyChassis(
@@ -405,25 +406,39 @@ inline void afterGetPowerSupplyChassis(
     const std::string& objPath,
     const std::shared_ptr<RelatedItemCacheCollector>& cacheCollector, const std::string& psuPath,
     const std::shared_ptr<PowerSupplyLookup>& lookup,
-    const boost::system::error_code& ec,
-    const dbus::utility::MapperEndPoints& chassisPaths)
+    const std::string& chassisPath, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& bmcObject)
 {
-    if (!ec && !chassisPaths.empty())
+    if (!chassisPath.empty())
     {
-        lookup->found = true;
-        asyncResp->res.jsonValue["RelatedItem"].push_back(
-            {{"@odata.id",
-              boost::urls::format(
-                  "/redfish/v1/Chassis/{}/PowerSubsystem/PowerSupplies/{}",
-                  sdbusplus::message::object_path(chassisPaths.front())
-                      .filename(),
-                  sdbusplus::message::object_path(psuPath).filename())
-                  .buffer()}});
+        const std::string chassisId =
+            sdbusplus::message::object_path(chassisPath).filename();
+        if (!ec && !bmcObject.empty())
+        {
+            lookup->found = true;
+            asyncResp->res.jsonValue["RelatedItem"].push_back(
+                {{"@odata.id",
+                  boost::urls::format(
+                      "/redfish/v1/Chassis/{}/PowerSubsystem/PowerSupplies/{}",
+                      chassisId,
+                      sdbusplus::message::object_path(psuPath).filename())
+                      .buffer()}});
+        }
+        else
+        {
+            lookup->baseboard = true;
+        }
     }
-    if (--lookup->pending == 0 && !lookup->found)
+    if (--lookup->pending != 0 || lookup->found)
     {
-        getRelatedMemoryData(asyncResp, objPath, cacheCollector);
+        return;
     }
+    if (lookup->baseboard)
+    {
+        defaultSystemURI(asyncResp);
+        return;
+    }
+    getRelatedMemoryData(asyncResp, objPath, cacheCollector);
 }
 
 inline void afterGetPowerSupplies(
@@ -443,8 +458,24 @@ inline void afterGetPowerSupplies(
     {
         dbus::utility::getAssociationEndPoints(
             psuPath + "/powering",
-            std::bind_front(afterGetPowerSupplyChassis, asyncResp, objPath,
-                            cacheCollector, psuPath, lookup));
+            [asyncResp, objPath, cacheCollector, psuPath,
+             lookup](const boost::system::error_code& poweringEc,
+                     const dbus::utility::MapperEndPoints& chassisPaths) {
+                if (poweringEc || chassisPaths.empty())
+                {
+                    afterGetPowerSupplyChassis(asyncResp, objPath,
+                                               cacheCollector, psuPath, lookup,
+                                               "", poweringEc, {});
+                    return;
+                }
+                constexpr std::array<std::string_view, 1> interfaces = {
+                    chassis_utils::bmcInvInterf};
+                dbus::utility::getDbusObject(
+                    chassisPaths.front(), interfaces,
+                    std::bind_front(afterGetPowerSupplyChassis, asyncResp,
+                                    objPath, cacheCollector, psuPath, lookup,
+                                    chassisPaths.front()));
+            });
     }
 }
 

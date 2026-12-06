@@ -213,6 +213,26 @@ inline void handleNvidiaPowerSupplySensorProperties(
                         {"DataSourceUri", sensorURI},
                     };
                 }
+                else if (BMCWEB_LPU_POWER_RESET && sensorType == "power")
+                {
+                    nlohmann::json reading = {{"Reading", *attributeValue},
+                                              {"DataSourceUri", sensorURI}};
+                    if (sensorName.find("OutputPower") != std::string::npos)
+                    {
+                        nlohmann::json& railPower =
+                            asyncResp->res.jsonValue["RailPowerWatts"];
+                        if (!railPower.is_array())
+                        {
+                            railPower = nlohmann::json::array();
+                        }
+                        railPower.push_back(std::move(reading));
+                    }
+                    else
+                    {
+                        asyncResp->res.jsonValue["InputPowerWatts"] =
+                            std::move(reading);
+                    }
+                }
                 else if (sensorType == "power")
                 {
                     asyncResp->res.jsonValue["OutputPowerWatts"] = {
@@ -224,6 +244,7 @@ inline void handleNvidiaPowerSupplySensorProperties(
                 {
                     nlohmann::json reading = {{"Reading", *attributeValue},
                                               {"DataSourceUri", sensorURI}};
+                    asyncResp->res.jsonValue["InputCurrentAmps"] = reading;
                     nlohmann::json& railCurrent =
                         asyncResp->res.jsonValue["RailCurrentAmps"];
                     if (!railCurrent.is_array())
