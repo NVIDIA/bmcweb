@@ -20,10 +20,13 @@ path they chose. This is that documentation.
 `<id>` is the one Manager of this bmcweb (`BMCWEB_REDFISH_MANAGER_URI_NAME`,
 checked in `handleNstGet` and `handleNstPatch`); any other id is 404. The
 resource exists on both Managers of a VR-NVL system: on the BMC it is the policy
-input of the NST gateway, on the HMC it is what the producers (nsmd, pldmd
-through nvidia-tal) react to. The Manager resource links it as `Oem.Nvidia.NST`
-(NvidiaManager v1_13_0, `nvidia_nst::addManagerLink`, called from
-`extendManagerOEM`).
+input of the NST gateway, on the HMC it is what the producers
+(nsmd, pldmd through nvidia-tal) react to. The Manager resource links it as
+`Oem.Nvidia.NST` (NvidiaManager v1_13_0, `nvidia_nst::addManagerLinkIfPresent`,
+called from `extendManagerOEM`) only when the NST telemetry settings object
+(`/xyz/openbmc_project/telemetry/nst/telemetry`) is on D-Bus: a platform without
+NST (a CPU-only BMC, whose image does not install the NST settings) shows no
+link, and the resource itself is 404 there.
 
 ## The configuration resource
 

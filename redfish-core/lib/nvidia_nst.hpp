@@ -592,6 +592,32 @@ inline void addManagerLink(nlohmann::json& oemNvidia,
         "/redfish/v1/Managers/{}/Oem/Nvidia/NST", managerId);
 }
 
+/** Link the resource from this bmcweb's Manager only on a platform with NST:
+ *  the resource reads the NST settings objects, which only the images that
+ *  install them have (a CPU-only BMC does not), and is 404 without them. */
+inline void addManagerLinkIfPresent(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& managerId)
+{
+    if (managerId != BMCWEB_REDFISH_MANAGER_URI_NAME)
+    {
+        return;
+    }
+    constexpr std::array<std::string_view, 1> interfaces = {telemetryIface};
+    dbus::utility::getDbusObject(
+        telemetryPath, interfaces,
+        [asyncResp, managerId](const boost::system::error_code& ec,
+                               const dbus::utility::MapperGetObject& object) {
+            if (ec || object.empty())
+            {
+                BMCWEB_LOG_DEBUG("No NST settings object, no Manager link: {}",
+                                 ec);
+                return;
+            }
+            addManagerLink(asyncResp->res.jsonValue, managerId);
+        });
+}
+
 /** Render the resource body from the settings. Every endpoint is composed
  *  from its own object; the shape follows the ingress object. */
 inline void renderSettings(nlohmann::json& json, const std::string& managerId,
