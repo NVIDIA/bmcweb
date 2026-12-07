@@ -731,7 +731,7 @@ TEST(SFPCallbacks, PresenceWrongTypeIsInternalError)
     EXPECT_EQ(asyncResp->res.result(),
               boost::beast::http::status::internal_server_error);
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("SFP"));
 }
 
@@ -833,7 +833,7 @@ TEST(SFPCallbacks, TransceiverPropertiesWrongTypeIsInternalError)
     EXPECT_EQ(asyncResp->res.result(),
               boost::beast::http::status::internal_server_error);
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("SFP"));
 }
 
@@ -852,7 +852,7 @@ TEST(SFPCallbacks, TransceiverMediaTypeWrongTypeIsInternalError)
     EXPECT_EQ(asyncResp->res.result(),
               boost::beast::http::status::internal_server_error);
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("SFP"));
 }
 

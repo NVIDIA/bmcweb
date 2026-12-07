@@ -108,9 +108,9 @@ TEST(PCIeLinkEnableMask, windowClosedResponseTellsTheOperatorWhatToDo)
     EXPECT_EQ(res.getHeaderValue(boost::beast::http::field::retry_after), "60");
 
     const nlohmann::json& err = res.jsonValue["error"];
-    EXPECT_EQ(err["code"], "Base.1.19.ServiceTemporarilyUnavailable");
+    EXPECT_EQ(err["code"], "Base.1.21.ServiceTemporarilyUnavailable");
     const nlohmann::json& info = err["@Message.ExtendedInfo"][0];
-    EXPECT_EQ(info["MessageId"], "Base.1.19.ServiceTemporarilyUnavailable");
+    EXPECT_EQ(info["MessageId"], "Base.1.21.ServiceTemporarilyUnavailable");
     EXPECT_EQ(info["Message"],
               "The service is temporarily unavailable.  Retry in 60 seconds.");
     EXPECT_EQ(info["MessageArgs"], nlohmann::json::array({"60"}));
@@ -207,7 +207,7 @@ TEST(EnvironmentMetricsPatch, badPowerLimitRejectsTheWholeRequest)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["SetPoint@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(EnvironmentMetricsPatch, emptyPowerLimitChangesNothing)
@@ -266,7 +266,7 @@ TEST(BasePowerWattsPatch, persistencyOnlyReportsMissingSetPoint)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["SetPoint@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyMissing");
+              "Base.1.21.PropertyMissing");
 }
 
 TEST(BasePowerWattsPatch, readOnlyPropertyIsRejectedAsBadRequest)
@@ -279,7 +279,7 @@ TEST(BasePowerWattsPatch, readOnlyPropertyIsRejectedAsBadRequest)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyUnknown");
+              "Base.1.21.PropertyUnknown");
 }
 
 TEST(BasePowerWattsPatch, unknownPropertyIsRejectedAsBadRequest)
@@ -292,7 +292,7 @@ TEST(BasePowerWattsPatch, unknownPropertyIsRejectedAsBadRequest)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyUnknown");
+              "Base.1.21.PropertyUnknown");
 }
 
 TEST(BasePowerWattsPatch, wrongTypeIsRejectedAsBadRequest)
@@ -305,7 +305,7 @@ TEST(BasePowerWattsPatch, wrongTypeIsRejectedAsBadRequest)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["SetPoint@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(BasePowerWattsPatch, persistencyWrongTypeIsRejectedAsBadRequest)
@@ -318,7 +318,7 @@ TEST(BasePowerWattsPatch, persistencyWrongTypeIsRejectedAsBadRequest)
     EXPECT_FALSE(readEnvironmentMetricsPatch(req, res, patch));
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res.jsonValue["Persistency@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(BasePowerWattsPatch, negativeSetPointIsRejectedAsBadRequest)
@@ -343,7 +343,7 @@ TEST(BasePowerWattsPatch, outOfRangeFromNsmdIsBadRequest)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.PropertyValueIncorrect");
+        "Base.1.21.PropertyValueIncorrect");
 }
 
 TEST(BasePowerWattsPatch, deviceRejectionStaysOperationFailed)
@@ -358,7 +358,7 @@ TEST(BasePowerWattsPatch, deviceRejectionStaysOperationFailed)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::bad_gateway);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.OperationFailed");
+        "Base.1.21.OperationFailed");
 }
 
 TEST(BasePowerWattsLookup, subtreeErrorIsInternalError)
@@ -387,7 +387,7 @@ TEST(BasePowerWattsLookup, gpuIsMatchedByTheLastPathElement)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::not_found);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.ResourceNotFound");
+        "Base.1.21.ResourceNotFound");
 }
 
 TEST(BasePowerWattsLookup, missingControlAssociationIsNotFound)
@@ -400,7 +400,7 @@ TEST(BasePowerWattsLookup, missingControlAssociationIsNotFound)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::not_found);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.ResourceNotFound");
+        "Base.1.21.ResourceNotFound");
 }
 
 TEST(BasePowerWattsLookup, absentAssociationIsNotFound)
@@ -453,7 +453,7 @@ TEST(BasePowerWattsLookup, serviceWithoutPowerCapIsNotFound)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::not_found);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.ResourceNotFound");
+        "Base.1.21.ResourceNotFound");
 }
 
 TEST(PowerLimitLookup, subtreeErrorIsInternalError)
@@ -487,7 +487,7 @@ TEST(PowerLimitLookup, processorIsMatchedByTheLastPathElement)
     EXPECT_EQ(resp->res.result(), boost::beast::http::status::not_found);
     EXPECT_EQ(
         resp->res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-        "Base.1.19.ResourceNotFound");
+        "Base.1.21.ResourceNotFound");
 }
 
 TEST(PowerLimitLookup, processorWithoutConnectionsIsNotFound)

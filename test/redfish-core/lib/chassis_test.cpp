@@ -180,7 +180,7 @@ TEST(RunChassisResetAction, UnsupportedResetTypeIsRejected)
 
     EXPECT_EQ(response->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(response->res.jsonValue["error"]["code"],
-              "Base.1.19.ActionParameterValueNotInList");
+              "Base.1.21.ActionParameterValueNotInList");
 }
 
 TEST(AfterGetComponentPowerCycleForReset, MissingObjectIsRejected)
@@ -192,7 +192,7 @@ TEST(AfterGetComponentPowerCycleForReset, MissingObjectIsRejected)
 
     EXPECT_EQ(response->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(response->res.jsonValue["error"]["code"],
-              "Base.1.19.ActionParameterValueNotInList");
+              "Base.1.21.ActionParameterValueNotInList");
 }
 
 TEST(AfterGetComponentPowerCycleForReset, UnadvertisedTypeIsRejected)
@@ -205,7 +205,7 @@ TEST(AfterGetComponentPowerCycleForReset, UnadvertisedTypeIsRejected)
 
     EXPECT_EQ(response->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(response->res.jsonValue["error"]["code"],
-              "Base.1.19.ActionParameterValueNotInList");
+              "Base.1.21.ActionParameterValueNotInList");
 }
 
 TEST(AfterGetComponentPowerCycleForReset, MapperErrorIsAnInternalError)

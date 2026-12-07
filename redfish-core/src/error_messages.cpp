@@ -1606,6 +1606,62 @@ void passwordChangeRequired(crow::Response& res,
 
 /**
  * @internal
+ * @brief Formats PasswordIncorrectLength message into JSON
+ *
+ * See header file for more information
+ * @endinternal
+ */
+nlohmann::json::object_t passwordIncorrectLength()
+{
+    return getLog(redfish::registries::Base::Index::passwordIncorrectLength,
+                  {});
+}
+
+void passwordIncorrectLength(crow::Response& res)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, passwordIncorrectLength());
+}
+
+/**
+ * @internal
+ * @brief Formats PasswordReuseTooRecent message into JSON
+ *
+ * See header file for more information
+ * @endinternal
+ */
+nlohmann::json::object_t passwordReuseTooRecent()
+{
+    return getLog(redfish::registries::Base::Index::passwordReuseTooRecent, {});
+}
+
+void passwordReuseTooRecent(crow::Response& res)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, passwordReuseTooRecent());
+}
+
+/**
+ * @internal
+ * @brief Formats PasswordComplexityNotMet message into JSON
+ *
+ * See header file for more information
+ * @endinternal
+ */
+nlohmann::json::object_t passwordComplexityNotMet()
+{
+    return getLog(redfish::registries::Base::Index::passwordComplexityNotMet,
+                  {});
+}
+
+void passwordComplexityNotMet(crow::Response& res)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, passwordComplexityNotMet());
+}
+
+/**
+ * @internal
  * @brief Formats ResetRequired message into JSON
  *
  * See header file for more information
@@ -2308,6 +2364,42 @@ void generateSecretKeyRequired(crow::Response& res,
                                const boost::urls::url_view_base& arg1)
 {
     addMessageToErrorJson(res.jsonValue, generateSecretKeyRequired(arg1));
+}
+
+/**
+ * @internal
+ * @brief Formats AccessUnauthorized message into JSON
+ *
+ * See header file for more information
+ * @endinternal
+ */
+nlohmann::json::object_t accessUnauthorized()
+{
+    return getLog(redfish::registries::Base::Index::accessUnauthorized, {});
+}
+
+void accessUnauthorized(crow::Response& res)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, accessUnauthorized());
+}
+
+/**
+ * @internal
+ * @brief Formats AccessForbidden message into JSON
+ *
+ * See header file for more information
+ * @endinternal
+ */
+nlohmann::json::object_t accessForbidden()
+{
+    return getLog(redfish::registries::Base::Index::accessForbidden, {});
+}
+
+void accessForbidden(crow::Response& res)
+{
+    res.result(boost::beast::http::status::bad_request);
+    addMessageToErrorJson(res.jsonValue, accessForbidden());
 }
 
 } // namespace messages

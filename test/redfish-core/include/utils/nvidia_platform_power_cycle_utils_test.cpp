@@ -160,7 +160,7 @@ TEST(PlatformPowerCycleUtils, MissingProviderRejectsFullPowerCycleAsUnsupported)
 
     EXPECT_EQ(response->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(response->res.jsonValue["error"]["code"],
-              "Base.1.19.ActionParameterValueNotInList");
+              "Base.1.21.ActionParameterValueNotInList");
 }
 
 constexpr const char* cpuObject =

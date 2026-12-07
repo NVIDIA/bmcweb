@@ -74,7 +74,7 @@ nlohmann::json unknownProperties(crow::Response& res)
     for (nlohmann::json& message :
          res.jsonValue["error"]["@Message.ExtendedInfo"])
     {
-        EXPECT_EQ(message["MessageId"], "Base.1.19.PropertyUnknown");
+        EXPECT_EQ(message["MessageId"], "Base.1.21.PropertyUnknown");
         properties.push_back(message["MessageArgs"][0]);
     }
     return properties;

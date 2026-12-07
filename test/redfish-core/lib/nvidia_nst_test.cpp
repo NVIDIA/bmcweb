@@ -318,7 +318,7 @@ void expectNotFound(const crow::Response& res)
     EXPECT_EQ(res.result(), boost::beast::http::status::not_found);
     const nlohmann::json& info =
         res.jsonValue["error"]["@Message.ExtendedInfo"][0];
-    EXPECT_EQ(info["MessageId"], "Base.1.19.ResourceNotFound");
+    EXPECT_EQ(info["MessageId"], "Base.1.21.ResourceNotFound");
     EXPECT_EQ(info["MessageArgs"][0], "NvidiaNST");
     EXPECT_EQ(info["MessageArgs"][1], "NST");
 }
@@ -406,7 +406,7 @@ void expectConflict(const crow::Response& res, const std::string& first,
     EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
     const nlohmann::json& info =
         res.jsonValue["error"]["@Message.ExtendedInfo"][0];
-    EXPECT_EQ(info["MessageId"], "Base.1.19.PropertyValueConflict");
+    EXPECT_EQ(info["MessageId"], "Base.1.21.PropertyValueConflict");
     EXPECT_EQ(info["MessageArgs"][0], first);
     EXPECT_EQ(info["MessageArgs"][1], second);
 }
@@ -667,7 +667,7 @@ TEST(NvidiaNstPlan, AllowedTransportsRejectsASchemeOutsideThePolicy)
         res.jsonValue["TelemetryEndpoint@Message.ExtendedInfo"];
     ASSERT_TRUE(list.is_array());
     ASSERT_EQ(list.size(), 1U);
-    EXPECT_EQ(list[0]["MessageId"], "Base.1.19.PropertyValueNotInList");
+    EXPECT_EQ(list[0]["MessageId"], "Base.1.21.PropertyValueNotInList");
     EXPECT_EQ(list[0]["MessageArgs"][0], "udp");
     EXPECT_EQ(list[0]["MessageArgs"][1], "TelemetryEndpoint");
     EXPECT_TRUE(writes.empty());
@@ -680,7 +680,7 @@ TEST(NvidiaNstPlan, AllowedTransportsRejectsASchemeOutsideThePolicy)
     EXPECT_EQ(res2.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(res2.jsonValue["TelemetryEndpoint@Message.ExtendedInfo"][0]
                             ["MessageId"],
-              "Base.1.19.PropertyValueNotInList");
+              "Base.1.21.PropertyValueNotInList");
     EXPECT_FALSE(res2.jsonValue.contains("error"));
     EXPECT_TRUE(writes.empty());
 }
@@ -936,7 +936,7 @@ void expectPropertyMessage(const crow::Response& res,
         res.jsonValue[property + "@Message.ExtendedInfo"];
     ASSERT_TRUE(list.is_array());
     ASSERT_EQ(list.size(), 1U);
-    EXPECT_EQ(list[0]["MessageId"], "Base.1.19." + messageId);
+    EXPECT_EQ(list[0]["MessageId"], "Base.1.21." + messageId);
     EXPECT_EQ(list[0]["MessageArgs"][0], firstArg);
 }
 

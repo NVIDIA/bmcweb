@@ -34,7 +34,7 @@ TEST(NvidiaManagerDotTest, ProcessCAKDeleteResponseSuccess)
 
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
     EXPECT_EQ(asyncResp->res.jsonValue["@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.Success");
+              "Base.1.21.Success");
 }
 
 TEST(NvidiaManagerDotTest, ProcessCAKDeleteResponseDbusError)

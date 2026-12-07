@@ -425,7 +425,7 @@ void expectInternalError(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
     EXPECT_EQ(asyncResp->res.result(),
               boost::beast::http::status::internal_server_error);
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("RelatedItem"));
 }
 

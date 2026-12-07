@@ -277,7 +277,7 @@ TEST(ProcessUpdateParameters, NonBooleanPreUpdateValidationRejected)
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(firstMessageId(asyncResp->res),
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(ProcessUpdateParameters, IntegerPreUpdateValidationRejected)
@@ -288,7 +288,7 @@ TEST(ProcessUpdateParameters, IntegerPreUpdateValidationRejected)
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(firstMessageId(asyncResp->res),
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(ProcessUpdateParameters, NonObjectOemRejected)
@@ -299,7 +299,7 @@ TEST(ProcessUpdateParameters, NonObjectOemRejected)
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(firstMessageId(asyncResp->res),
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(ProcessUpdateParameters, NonObjectNvidiaRejected)
@@ -310,7 +310,7 @@ TEST(ProcessUpdateParameters, NonObjectNvidiaRejected)
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
     EXPECT_EQ(firstMessageId(asyncResp->res),
-              "Base.1.19.PropertyValueTypeError");
+              "Base.1.21.PropertyValueTypeError");
 }
 
 TEST(ProcessUpdateParameters, UnrelatedOemVendorRejected)
@@ -320,7 +320,7 @@ TEST(ProcessUpdateParameters, UnrelatedOemVendorRejected)
         parseParams(asyncResp, R"({"Oem":{"OtherVendor":{"Flag":true}}})");
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
-    EXPECT_EQ(firstMessageId(asyncResp->res), "Base.1.19.PropertyUnknown");
+    EXPECT_EQ(firstMessageId(asyncResp->res), "Base.1.21.PropertyUnknown");
 }
 
 TEST(ProcessUpdateParameters, UnknownNvidiaOemKeyRejected)
@@ -330,7 +330,7 @@ TEST(ProcessUpdateParameters, UnknownNvidiaOemKeyRejected)
         parseParams(asyncResp, R"({"Oem":{"Nvidia":{"Flag":true}}})");
     EXPECT_EQ(ret, std::nullopt);
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::bad_request);
-    EXPECT_EQ(firstMessageId(asyncResp->res), "Base.1.19.PropertyUnknown");
+    EXPECT_EQ(firstMessageId(asyncResp->res), "Base.1.21.PropertyUnknown");
 }
 
 TEST(MergeUpdateParameters, PreUpdateValidationCarriedIntoMultipartParams)

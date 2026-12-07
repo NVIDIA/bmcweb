@@ -699,7 +699,7 @@ def to_pascal_case(text: str) -> str:
 def main() -> None:
     dmtf_registries = OrderedDict(
         [
-            ("base", "1.19.0"),
+            ("base", "1.21.0"),
             ("composition", "1.1.2"),
             ("environmental", "1.3.0"),
             ("ethernet_fabric", "1.0.1"),

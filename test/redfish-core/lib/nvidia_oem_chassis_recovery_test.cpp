@@ -64,7 +64,7 @@ TEST(NvidiaOemChassisRecovery, SuccessOtherwiseIsSuccess)
         EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok)
             << state;
         EXPECT_EQ(messageId(asyncResp->res.jsonValue["@Message.ExtendedInfo"]),
-                  "Base.1.19.Success")
+                  "Base.1.21.Success")
             << state;
     }
 
@@ -76,7 +76,7 @@ TEST(NvidiaOemChassisRecovery, SuccessOtherwiseIsSuccess)
         "xyz.openbmc_project.State.Chassis.PowerState.Off");
     EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
     EXPECT_EQ(messageId(asyncResp->res.jsonValue["@Message.ExtendedInfo"]),
-              "Base.1.19.Success");
+              "Base.1.21.Success");
 }
 
 TEST(NvidiaOemChassisRecovery, ResourceNotFoundAsksForPowerOff)

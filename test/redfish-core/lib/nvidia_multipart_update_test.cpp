@@ -585,7 +585,7 @@ TEST(StartRequest, UnparseableTargetReportsActionParameterValueConflict)
 
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "Base.1.19.ActionParameterValueConflict");
+              "Base.1.21.ActionParameterValueConflict");
 }
 
 TEST(ParseRfaUri, UnprefixedFirmwareInventoryIsLocal)
@@ -648,7 +648,7 @@ TEST(HandleStartUpdateError, UnreachableUpdateAgentIsRetryable)
         // service failure.
         EXPECT_EQ(asyncResp->res.resultInt(), 503) << name;
         EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-                  "Base.1.19.ServiceTemporarilyUnavailable")
+                  "Base.1.21.ServiceTemporarilyUnavailable")
             << name;
         EXPECT_EQ(asyncResp->res.getHeaderValue("Retry-After"), "60") << name;
     }
@@ -795,7 +795,7 @@ TEST(OnDataAvailable, RejectsOversizedUpdateParametersData)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "Base.1.19.UnrecognizedRequestBody");
+              "Base.1.21.UnrecognizedRequestBody");
 }
 
 TEST(OnDataAvailable, BuffersPendingFileDataWhileWaitingForSatInfo)
@@ -1847,7 +1847,7 @@ TEST(AfterWritePartialData, SatelliteWriteFailureReportsOperationFailed)
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 502);
     EXPECT_EQ(ctx->asyncResp->res
                   .jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.OperationFailed");
+              "Base.1.21.OperationFailed");
 }
 
 TEST(AfterWritePartialData, SatelliteWriteFailureKeepsTheSatelliteAnswer)
@@ -1954,7 +1954,7 @@ TEST(AfterGetSubtreePaths, InventoryLookupFailureIsRetryable)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 503);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "Base.1.19.ServiceTemporarilyUnavailable");
+              "Base.1.21.ServiceTemporarilyUnavailable");
 }
 
 TEST(AfterGetSubtreePathsSoftware, InventoryLookupFailureIsRetryable)
@@ -1971,7 +1971,7 @@ TEST(AfterGetSubtreePathsSoftware, InventoryLookupFailureIsRetryable)
     EXPECT_TRUE(failed);
     EXPECT_EQ(asyncResp->res.resultInt(), 503);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "Base.1.19.ServiceTemporarilyUnavailable");
+              "Base.1.21.ServiceTemporarilyUnavailable");
 }
 
 TEST(AfterGetSubtreePaths, UnknownTargetIsNamedInTheError)
@@ -2035,7 +2035,7 @@ TEST(SatControllerGetComplete, DiscoveryFailureIsRetryable)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 503);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "Base.1.19.ServiceTemporarilyUnavailable");
+              "Base.1.21.ServiceTemporarilyUnavailable");
 }
 
 TEST(SatControllerGetComplete, NoSatelliteConfiguredIsNotFound)
@@ -2054,7 +2054,7 @@ TEST(SatControllerGetComplete, NoSatelliteConfiguredIsNotFound)
     EXPECT_EQ(ctx->state, UpdateCtx::State::UPDATE_COMPLETE_ERROR);
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 404);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "Base.1.19.ResourceNotFound");
+              "Base.1.21.ResourceNotFound");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][1], target);
 }
 
@@ -2092,7 +2092,7 @@ TEST(SatControllerGetComplete, NoSatelliteConfiguredNamesTheSatelliteItself)
 
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 404);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "Base.1.19.ResourceNotFound");
+              "Base.1.21.ResourceNotFound");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0], "Chassis");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][1], target);
 }
@@ -2113,7 +2113,7 @@ TEST(OnHttpClientDataSendComplete, UnreachableSatelliteNamesTheHost)
 
     EXPECT_EQ(ctx->asyncResp->res.resultInt(), 502);
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageId"],
-              "Base.1.19.CouldNotEstablishConnection");
+              "Base.1.21.CouldNotEstablishConnection");
     EXPECT_EQ(errorMessage(ctx->asyncResp->res)["MessageArgs"][0],
               host.buffer());
 }
@@ -2191,7 +2191,7 @@ TEST(AddPrefixToUpdateInProgressTask, KeepsOtherMessagesAndBodies)
     nlohmann::json other =
         satelliteUpdateInProgress("/redfish/v1/TaskService/Tasks/0");
     other["error"]["@Message.ExtendedInfo"][0]["MessageId"] =
-        "Base.1.19.ResourceInUse";
+        "Base.1.21.ResourceInUse";
     const nlohmann::json expectedOther = other;
     addPrefixToUpdateInProgressTask(other, "HGX");
     EXPECT_EQ(other, expectedOther);
@@ -2245,7 +2245,7 @@ TEST(HandlePostHeaders, MissingContentLengthIsReported)
 
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "Base.1.19.HeaderMissing");
+              "Base.1.21.HeaderMissing");
 }
 
 TEST(HandlePostHeaders, UnparsableContentLengthIsReported)
@@ -2261,7 +2261,7 @@ TEST(HandlePostHeaders, UnparsableContentLengthIsReported)
 
     EXPECT_EQ(asyncResp->res.resultInt(), 400);
     EXPECT_EQ(errorMessage(asyncResp->res)["MessageId"],
-              "Base.1.19.HeaderInvalid");
+              "Base.1.21.HeaderInvalid");
 }
 
 TEST(GetUpdateMessage, MctpDiscoveryCommandFailedRendersFromRegistry)

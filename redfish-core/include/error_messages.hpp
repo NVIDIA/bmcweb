@@ -1016,6 +1016,39 @@ void passwordChangeRequired(crow::Response& res,
                             const boost::urls::url_view_base& arg1);
 
 /**
+ * @brief Formats PasswordIncorrectLength message into JSON
+ * Message body: "The password provided for this account does not meet the
+ * password length requirements of the service."
+ *
+ *
+ * @returns Message PasswordIncorrectLength formatted to JSON */
+nlohmann::json::object_t passwordIncorrectLength();
+
+void passwordIncorrectLength(crow::Response& res);
+
+/**
+ * @brief Formats PasswordReuseTooRecent message into JSON
+ * Message body: "The password provided for this account does not meet the
+ * password reuse requirements of the service."
+ *
+ *
+ * @returns Message PasswordReuseTooRecent formatted to JSON */
+nlohmann::json::object_t passwordReuseTooRecent();
+
+void passwordReuseTooRecent(crow::Response& res);
+
+/**
+ * @brief Formats PasswordComplexityNotMet message into JSON
+ * Message body: "The password provided for this account does not meet the
+ * password complexity requirements of the service."
+ *
+ *
+ * @returns Message PasswordComplexityNotMet formatted to JSON */
+nlohmann::json::object_t passwordComplexityNotMet();
+
+void passwordComplexityNotMet(crow::Response& res);
+
+/**
  * @brief Formats ResetRequired message into JSON
  * Message body: "In order to apply changes, recover from errors, or complete
  * the operation, a component reset is required with the Reset action URI <arg1>
@@ -1123,8 +1156,7 @@ void propertyValueExternalConflict(crow::Response& res, std::string_view arg1,
 /**
  * @brief Formats PropertyValueIncorrect message into JSON
  * Message body: "The property <arg1> with the requested value of <arg2> could
- * not be written because the value does not meet the constraints of the
- * implementation."
+ * not be written because the value is not acceptable for the property."
  *
  * @param[in] arg1 Parameter of message that will replace %1 in its body.
  * @param[in] arg2 Parameter of message that will replace %2 in its body.
@@ -1461,6 +1493,26 @@ nlohmann::json::object_t generateSecretKeyRequired(
 
 void generateSecretKeyRequired(crow::Response& res,
                                const boost::urls::url_view_base& arg1);
+
+/**
+ * @brief Formats AccessUnauthorized message into JSON
+ * Message body: "Unauthorized."
+ *
+ *
+ * @returns Message AccessUnauthorized formatted to JSON */
+nlohmann::json::object_t accessUnauthorized();
+
+void accessUnauthorized(crow::Response& res);
+
+/**
+ * @brief Formats AccessForbidden message into JSON
+ * Message body: "Forbidden."
+ *
+ *
+ * @returns Message AccessForbidden formatted to JSON */
+nlohmann::json::object_t accessForbidden();
+
+void accessForbidden(crow::Response& res);
 
 } // namespace messages
 } // namespace redfish
