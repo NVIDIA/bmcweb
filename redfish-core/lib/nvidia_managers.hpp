@@ -1596,7 +1596,7 @@ inline void extendManagerOEM(
     }
     oemNvidia["DebugTokenManagement"]["@odata.id"] = std::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/DebugTokenManagement", managerId);
-    nvidia_nst::addManagerLink(oemNvidia, managerId);
+    nvidia_nst::addManagerLinkIfPresent(asyncResp, managerId);
     checkAndAddDOTBackupDataLink(asyncResp, managerId);
 
     dbus::utility::getDbusObject(

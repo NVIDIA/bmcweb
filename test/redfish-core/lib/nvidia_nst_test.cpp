@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // All rights reserved.
 
+#include "async_resp.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "http_request.hpp"
@@ -19,6 +20,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,6 +59,16 @@ TEST(NvidiaNstManagerLink, ManagerOemLinksTheResource)
     EXPECT_EQ(oemNvidia["DOT"]["@odata.id"],
               "/redfish/v1/Managers/bmc/Oem/Nvidia/DOT");
     EXPECT_EQ(oemNvidia["NST"].size(), 1U);
+}
+
+// The resource answers only for this bmcweb's Manager, so no other Manager
+// links it (and no D-Bus lookup is made for one)
+TEST(NvidiaNstManagerLink, OtherManagerHasNoLink)
+{
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    addManagerLinkIfPresent(asyncResp, "Other_Manager_0");
+
+    EXPECT_FALSE(asyncResp->res.jsonValue.contains("NST"));
 }
 
 TEST(NvidiaNstEndpoint, ParseUdpAndQuicWithPort)
