@@ -52,7 +52,7 @@ nvidia_log_entry::LogEntryProperties logEntry(
     entry.objectPath = std::move(path);
     entry.eventId = std::move(eventId);
     entry.logNamespace = std::move(logNamespace);
-    entry.messageId = "Base.1.19.PropertyValueModified";
+    entry.messageId = "Base.1.21.PropertyValueModified";
     return entry;
 }
 

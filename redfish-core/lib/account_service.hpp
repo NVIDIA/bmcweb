@@ -1172,8 +1172,7 @@ inline void afterVerifyUserExists(
         else if (retval == PAM_AUTHTOK_ERR || retval == PAM_NEW_AUTHTOK_REQD ||
                  retval == PAM_CONV_ERR)
         {
-            // If password is invalid (including PAM conversation overflow)
-            messages::propertyValueError(asyncResp->res, "Password");
+            handlePasswordRejected(asyncResp, params.password->size());
             BMCWEB_LOG_ERROR("pamUpdatePassword Failed");
         }
         else if (retval != PAM_SUCCESS)
@@ -1859,7 +1858,8 @@ inline void processAfterCreateUser(
         return;
     }
 
-    if (pamUpdatePassword(username, password) != PAM_SUCCESS)
+    int retval = pamUpdatePassword(username, password);
+    if (retval != PAM_SUCCESS)
     {
         // At this point we have a user that's been
         // created, but the password set
@@ -1871,15 +1871,10 @@ inline void processAfterCreateUser(
 
         dbus::utility::async_method_call(
             asyncResp,
-            [asyncResp](const boost::system::error_code& ec3) {
-                if (ec3)
-                {
-                    messages::internalError(asyncResp->res);
-                    return;
-                }
-
-                // If password is invalid
-                messages::propertyValueError(asyncResp->res, "Password");
+            [asyncResp, retval,
+             length{password.size()}](const boost::system::error_code& ec3) {
+                afterDeleteUserOnPasswordFailure(asyncResp, retval, length,
+                                                 ec3);
             },
             "xyz.openbmc_project.User.Manager", userPath,
             "xyz.openbmc_project.Object.Delete", "Delete");

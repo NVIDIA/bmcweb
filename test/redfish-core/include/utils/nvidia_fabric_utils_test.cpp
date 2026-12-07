@@ -78,7 +78,7 @@ TEST(PowerCapModeCallbacks, ActiveDefaultIsInternalError)
         asyncResp, "/redfish/v1/Fabrics/HGX/Switches/0", {}, properties);
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 TEST(PowerCapModeCallbacks, PopulateSettingsResource)
@@ -127,7 +127,7 @@ TEST(PowerCapModeCallbacks, MissingAssociationReturnsNotFound)
     afterGetSwitchPowerCappingModeAssociation(asyncResp, "0", handler, {}, {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.ResourceNotFound");
+              "Base.1.21.ResourceNotFound");
 }
 
 TEST(PowerCapModeCallbacks, MissingDbusObjectReturnsInternalError)
@@ -141,7 +141,7 @@ TEST(PowerCapModeCallbacks, MissingDbusObjectReturnsInternalError)
                                              {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 TEST(PowerCapModeCallbacks, NonConfigurableModeIsNotWritable)
@@ -155,7 +155,7 @@ TEST(PowerCapModeCallbacks, NonConfigurableModeIsNotWritable)
               boost::beast::http::status::method_not_allowed);
     EXPECT_EQ(asyncResp->res.jsonValue["PowerCapMode@Message.ExtendedInfo"][0]
                                       ["MessageId"],
-              "Base.1.19.PropertyNotWritable");
+              "Base.1.21.PropertyNotWritable");
 }
 
 TEST(PowerCapModeCallbacks, MissingAsyncObjectReturnsInternalError)
@@ -166,7 +166,7 @@ TEST(PowerCapModeCallbacks, MissingAsyncObjectReturnsInternalError)
         asyncResp, enumPrefix + "Enabled", "/object", "service", {}, {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 // TAVMode -- mirrors the PowerCapMode block above (DGXOPENBMC-28639).
@@ -233,7 +233,7 @@ TEST(TAVModeCallbacks, ActiveDefaultIsInternalError)
         asyncResp, "/redfish/v1/Fabrics/HGX/Switches/0", {}, properties);
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 TEST(TAVModeCallbacks, MissingCurrentModeIsInternalError)
@@ -245,7 +245,7 @@ TEST(TAVModeCallbacks, MissingCurrentModeIsInternalError)
         asyncResp, "/redfish/v1/Fabrics/HGX/Switches/0", {}, properties);
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 TEST(TAVModeCallbacks, PopulateSettingsResource)
@@ -292,7 +292,7 @@ TEST(TAVModeCallbacks, MissingAssociationReturnsNotFound)
     afterGetSwitchTAVModeAssociation(asyncResp, "0", handler, {}, {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.ResourceNotFound");
+              "Base.1.21.ResourceNotFound");
 }
 
 TEST(TAVModeCallbacks, MissingDbusObjectReturnsInternalError)
@@ -305,7 +305,7 @@ TEST(TAVModeCallbacks, MissingDbusObjectReturnsInternalError)
     afterGetSwitchTAVModeDbusObject(asyncResp, "/object", handler, {}, {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 TEST(TAVModeCallbacks, NonConfigurableModeIsNotWritable)
@@ -319,7 +319,7 @@ TEST(TAVModeCallbacks, NonConfigurableModeIsNotWritable)
               boost::beast::http::status::method_not_allowed);
     EXPECT_EQ(asyncResp->res
                   .jsonValue["TAVMode@Message.ExtendedInfo"][0]["MessageId"],
-              "Base.1.19.PropertyNotWritable");
+              "Base.1.21.PropertyNotWritable");
 }
 
 TEST(TAVModeCallbacks, MissingAsyncObjectReturnsInternalError)
@@ -330,7 +330,7 @@ TEST(TAVModeCallbacks, MissingAsyncObjectReturnsInternalError)
                                          "/object", "service", {}, {});
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
 }
 
 const std::string portProtocolPrefix =
@@ -384,7 +384,7 @@ TEST(EndpointPortInfo, NonStringProtocolIsInternalError)
     afterGetEndpointPortInfo(asyncResp, "/port", {}, properties);
 
     EXPECT_EQ(asyncResp->res.jsonValue["error"]["code"],
-              "Base.1.19.InternalError");
+              "Base.1.21.InternalError");
     EXPECT_FALSE(asyncResp->res.jsonValue.contains("EndpointProtocol"));
 }
 
