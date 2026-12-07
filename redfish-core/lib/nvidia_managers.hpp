@@ -1516,7 +1516,7 @@ inline void extendManagerOEM(
     oemNvidia["@odata.type"] = "#NvidiaManager.v1_13_0.NvidiaManager";
     oemNvidia["DebugTokenManagement"]["@odata.id"] = std::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/DebugTokenManagement", managerId);
-    nvidia_nst::addManagerLink(oemNvidia, managerId);
+    nvidia_nst::addManagerLinkIfPresent(asyncResp, managerId);
     checkAndAddDOTBackupDataLink(asyncResp, managerId);
 
     if constexpr (BMCWEB_NVIDIA_DOT_KEYD_SUPPORT)
