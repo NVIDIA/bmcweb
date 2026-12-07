@@ -66,7 +66,7 @@ void actionInfoResponse(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     {
         nlohmann::json obj;
         nlohmann::json::array_t allowableNumbers;
-        allowableNumbers.emplace_back("0:2:1");
+        allowableNumbers.emplace_back("0:5:1");
         obj["Name"] = "DeviceRoleId";
         obj["Required"] = false;
         obj["DataType"] = "Number";
