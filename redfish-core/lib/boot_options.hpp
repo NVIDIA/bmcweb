@@ -117,90 +117,6 @@ void setBootOption(const std::string& id,
     }
 }
 
-inline void handleCollectionPendingBootOptionMembers(
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const boost::urls::url& collectionPath, const boost::system::error_code& ec,
-    const dbus::utility::MapperGetSubTreePathsResponse& objects)
-{
-    if (ec == boost::system::errc::io_error)
-    {
-        asyncResp->res.jsonValue["Members"] = nlohmann::json::array();
-        asyncResp->res.jsonValue["Members@odata.count"] = 0;
-        return;
-    }
-
-    if (ec)
-    {
-        BMCWEB_LOG_DEBUG("DBUS response error {}", ec.value());
-        messages::internalError(asyncResp->res);
-        return;
-    }
-
-    std::vector<std::string> pathNames;
-
-    for (const auto& object : objects)
-    {
-        sdbusplus::message::object_path path(object);
-
-        std::string leaf = path.filename();
-        if (leaf.empty())
-        {
-            continue;
-        }
-
-        pathNames.push_back(leaf);
-    }
-    std::ranges::sort(pathNames, AlphanumLess<std::string>());
-
-    asyncResp->res.jsonValue["Members@odata.count"] = 0;
-    nlohmann::json& members = asyncResp->res.jsonValue["Members"];
-    members = nlohmann::json::array();
-    for (const std::string& bootOptionName : pathNames)
-    {
-        getBootOption(
-            bootOptionName,
-            [asyncResp, bootOptionName, collectionPath, &members](
-                const boost::system::error_code& ec1,
-                const dbus::utility::DBusPropertiesMap& bootOptionProperties) {
-                if (ec1)
-                {
-                    messages::resourceNotFound(asyncResp->res, "BootOption",
-                                               bootOptionName);
-                    return;
-                }
-                bool enabled = true;
-                bool pendingEnabled = true;
-                for (const auto& [propertyName, propertyVariant] :
-                     bootOptionProperties)
-                {
-                    if (propertyName == "Enabled" &&
-                        std::holds_alternative<bool>(propertyVariant))
-                    {
-                        enabled = std::get<bool>(propertyVariant);
-                    }
-                    else if (propertyName == "PendingEnabled" &&
-                             std::holds_alternative<bool>(propertyVariant))
-                    {
-                        pendingEnabled = std::get<bool>(propertyVariant);
-                    }
-                }
-                if (enabled != pendingEnabled)
-                {
-                    asyncResp->res.jsonValue["BootOptionEnabled"] =
-                        pendingEnabled;
-                    boost::urls::url url = collectionPath;
-                    crow::utility::appendUrlPieces(url, bootOptionName);
-                    nlohmann::json::object_t member;
-                    member["@odata.id"] = std::move(url);
-                    members.emplace_back(std::move(member));
-                    asyncResp->res.jsonValue["Members@odata.count"] =
-                        members.size();
-                }
-            });
-        asyncResp->res.jsonValue["Members@odata.count"] = members.size();
-    }
-}
-
 inline void handleBootOptionCollectionGet(
     crow::App& app, const crow::Request& req,
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
@@ -389,44 +305,6 @@ inline void handleBootOptionGet(crow::App& app, const crow::Request& req,
  *
  * @return None.
  */
-inline void getBootPendingEnable(
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& bootOptionName)
-{
-    getBootOption(
-        bootOptionName,
-        [asyncResp, bootOptionName](
-            const boost::system::error_code& ec,
-            const dbus::utility::DBusPropertiesMap& bootOptionProperties) {
-            if (ec)
-            {
-                messages::resourceNotFound(asyncResp->res, "BootOption",
-                                           bootOptionName);
-                return;
-            }
-            bool enabled = true;
-            bool pendingEnabled = true;
-            for (const auto& [propertyName, propertyVariant] :
-                 bootOptionProperties)
-            {
-                if (propertyName == "Enabled" &&
-                    std::holds_alternative<bool>(propertyVariant))
-                {
-                    enabled = std::get<bool>(propertyVariant);
-                }
-                else if (propertyName == "PendingEnabled" &&
-                         std::holds_alternative<bool>(propertyVariant))
-                {
-                    pendingEnabled = std::get<bool>(propertyVariant);
-                }
-            }
-            if (enabled != pendingEnabled)
-            {
-                asyncResp->res.jsonValue["BootOptionEnabled"] = pendingEnabled;
-            }
-        });
-}
-
 inline void handleBootOptionPatch(
     crow::App& app, const crow::Request& req,
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
@@ -503,89 +381,6 @@ inline void handleBootOptionDelete(
         });
 }
 
-inline void handleComputerSystemSettingsBootOptionGet(
-    App& app, const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    [[maybe_unused]] const std::string& systemName,
-    const std::string& bootOptionName)
-{
-    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
-    {
-        return;
-    }
-    asyncResp->res.jsonValue["@odata.type"] = "#BootOption.v1_0_4.BootOption";
-    asyncResp->res.jsonValue["@odata.id"] =
-        "/redfish/v1/Systems/" + std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
-        "/Settings/BootOptions/" + bootOptionName;
-    asyncResp->res.jsonValue["Name"] = bootOptionName;
-    asyncResp->res.jsonValue["Id"] = bootOptionName;
-    asyncResp->res.jsonValue["BootOptionReference"] = bootOptionName;
-    boot_options::getBootPendingEnable(asyncResp, bootOptionName);
-}
-
-inline void handleComputerSystemSettingsBootOptionsCollectionGet(
-    App& app, const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    [[maybe_unused]] const std::string& systemName)
-{
-    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
-    {
-        return;
-    }
-    BMCWEB_LOG_DEBUG("Start getting system settings boot options");
-    asyncResp->res.jsonValue["@odata.type"] =
-        "#BootOptionCollection.BootOptionCollection";
-    asyncResp->res.jsonValue["@odata.id"] =
-        "/redfish/v1/Systems/" + std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
-        "/Settings/BootOptions";
-    asyncResp->res.jsonValue["Name"] = "Settings Boot Option Collection";
-    constexpr std::array<std::string_view, 1> interfaces{
-        "xyz.openbmc_project.BIOSConfig.BootOption"};
-    dbus::utility::getSubTreePaths(
-        "/xyz/openbmc_project/", 0, interfaces,
-        std::bind_front(
-            handleCollectionPendingBootOptionMembers, asyncResp,
-            boost::urls::url("/redfish/v1/Systems/" +
-                             std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
-                             "/Settings/BootOptions")));
-}
-
-inline void handleComputerSystemSettingsBootOptionPatch(
-    App& app, const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    [[maybe_unused]] const std::string& systemName,
-    const std::string& bootOptionName)
-{
-    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
-    {
-        return;
-    }
-
-    bool bootOptionEnabled = false;
-
-    if (!json_util::readJsonPatch(req, asyncResp->res, "BootOptionEnabled",
-                                  bootOptionEnabled))
-    {
-        BMCWEB_LOG_ERROR("Error with patch string");
-
-        return;
-    }
-
-    dbus::utility::DBusPropertiesMap properties;
-    properties.emplace_back("PendingEnabled", bootOptionEnabled);
-    boot_options::setBootOption(
-        bootOptionName, properties,
-        [asyncResp](const boost::system::error_code& ec) {
-            if (ec)
-            {
-                messages::internalError(asyncResp->res);
-                BMCWEB_LOG_ERROR("Error when setting the pending boot "
-                                 "option enabled property: ",
-                                 ec.message());
-                return;
-            }
-        });
-}
 } // namespace boot_options
 
 inline void requestRoutesBootOptions(App& app)
@@ -614,24 +409,6 @@ inline void requestRoutesBootOptions(App& app)
         .privileges(redfish::privileges::deleteBootOption)
         .methods(boost::beast::http::verb::delete_)(std::bind_front(
             boot_options::handleBootOptionDelete, std::ref(app)));
-
-    BMCWEB_ROUTE(app, "/redfish/v1/Systems/<str>/Settings/BootOptions/")
-        .privileges(redfish::privileges::getComputerSystem)
-        .methods(boost::beast::http::verb::get)(std::bind_front(
-            boot_options::handleComputerSystemSettingsBootOptionsCollectionGet,
-            std::ref(app)));
-
-    BMCWEB_ROUTE(app, "/redfish/v1/Systems/<str>/Settings/BootOptions/<str>/")
-        .privileges(redfish::privileges::patchComputerSystem)
-        .methods(boost::beast::http::verb::patch)(std::bind_front(
-            boot_options::handleComputerSystemSettingsBootOptionPatch,
-            std::ref(app)));
-
-    BMCWEB_ROUTE(app, "/redfish/v1/Systems/<str>/Settings/BootOptions/<str>/")
-        .privileges(redfish::privileges::getComputerSystem)
-        .methods(boost::beast::http::verb::get)(std::bind_front(
-            boot_options::handleComputerSystemSettingsBootOptionGet,
-            std::ref(app)));
 }
 
 } // namespace redfish
