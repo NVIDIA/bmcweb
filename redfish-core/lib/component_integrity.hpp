@@ -445,89 +445,33 @@ inline void finishSpdmMeasurementTask(
     spdmMeasurementData.erase(objPath);
 }
 
-inline void handleSPDMGETSignedMeasurement(
-    crow::App& app, const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, const std::string& id)
+/**
+ * @brief Starts the SPDMGetSignedMeasurements task once the SPDM responder
+ *        lookup is done. Returns 404 if the responder does not exist.
+ * @param asyncResp Pointer to object holding response data
+ * @param id The ComponentIntegrity ID
+ * @param slotID The certificate slot to use
+ * @param nonceVec The nonce to send to the responder
+ * @param indices The measurement indices to request
+ * @param payload The task payload taken from the request
+ * @param lookupEc The error code of the responder lookup
+ * @param responder The services that own the responder object
+ */
+inline void startSpdmMeasurement(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, const std::string& id,
+    uint8_t slotID, const std::vector<uint8_t>& nonceVec,
+    const std::vector<uint8_t>& indices, task::Payload payload,
+    const boost::system::error_code& lookupEc,
+    const dbus::utility::MapperGetObject& responder)
 {
-    std::optional<std::string> nonce;
-    std::vector<uint8_t> nonceVec;
-    std::optional<uint8_t> slotID;
-    std::optional<std::vector<uint8_t>> indices;
-
-    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    if (lookupEc && !isObjectMapperNotFound(lookupEc))
     {
+        messages::internalError(asyncResp->res);
         return;
     }
-    // the request body should either be empty (or pure whitespace),
-    // contain an empty json, or be fully valid
-    std::string body = req.body();
-    auto [first, last] = std::ranges::remove_if(body, isspace);
-    body.erase(first, last);
-    if (!body.empty() && body != "{}" &&
-        !json_util::readJsonAction(req, asyncResp->res, "Nonce", nonce,
-                                   "SlotId", slotID, "MeasurementIndices",
-                                   indices))
+    if (lookupEc || responder.empty())
     {
-        messages::unrecognizedRequestBody(asyncResp->res);
-        return;
-    }
-
-    // If nonce not provided by the client, the SPDM Requester shall
-    // generate the nonce. if slotid not provided by the client, the value
-    // shall be assumed to be `0` if "MeasurementIndices" not provided by
-    // the client, the value shall be assumed to be an array containing a
-    // single value of `255`
-    if (nonce)
-    {
-        if (nonce->size() != 64)
-        {
-            BMCWEB_LOG_ERROR(
-                "Invalid length for nonce hex string (should be 64)");
-            messages::actionParameterValueError(asyncResp->res, "Nonce",
-                                                "SPDMGetSignedMeasurements");
-            return;
-        }
-
-        try
-        {
-            nonceVec = redfish::stl_utils::hexStringToVector(*nonce);
-        }
-        catch ([[maybe_unused]] const std::invalid_argument& e)
-        {
-            BMCWEB_LOG_ERROR("Invalid character for nonce hex string in {}",
-                             *nonce);
-            messages::actionParameterValueError(asyncResp->res, "Nonce",
-                                                "SPDMGetSignedMeasurements");
-            return;
-        }
-    }
-    else
-    {
-        auto generatedNonce = generateSpdmNonce();
-        if (!generatedNonce)
-        {
-            messages::internalError(asyncResp->res);
-            return;
-        }
-        nonceVec = std::move(*generatedNonce);
-    }
-    if (!slotID)
-    {
-        BMCWEB_LOG_DEBUG("SlotID is not given, setting it to default value");
-        slotID = 0;
-    }
-    if (!indices)
-    {
-        BMCWEB_LOG_DEBUG(
-            "MeasurementIndices is not given, setting it to default value");
-        indices = std::vector<uint8_t>{};
-        indices.value().emplace_back(255);
-    }
-    else if (indices->empty())
-    {
-        BMCWEB_LOG_ERROR("Invalid measurement indices vector");
-        messages::actionParameterValueError(
-            asyncResp->res, "MeasurementIndices", "SPDMGetSignedMeasurements");
+        messages::resourceNotFound(asyncResp->res, "ComponentIntegrity", id);
         return;
     }
 
@@ -667,62 +611,128 @@ inline void handleSPDMGETSignedMeasurement(
             "arg0=xyz.openbmc_project.SPDM.Responder");
     task->startTimer(std::chrono::seconds(spdmMeasurementTimeout));
     task->populateResp(asyncResp->res);
-    task::Payload payload(req);
     task->payload.emplace(std::move(payload));
 
-    constexpr std::array<std::string_view, 1> interfaces = {spdmResponderIntf};
-    dbus::utility::getDbusObject(
-        objPath, interfaces,
-        [objPath, task, slotID = *slotID, nonceVec = std::move(nonceVec),
-         indices = std::move(*indices)](
-            const boost::system::error_code& mapperEc,
-            const dbus::utility::MapperGetObject& services) mutable {
+    dbus::utility::async_method_call(
+        [objPath,
+         task](const boost::system::error_code ec, sdbusplus::message_t& msg) {
+            // The Status signal can arrive before this reply and end the task.
             if (task->endTime)
             {
                 return;
             }
-            if (mapperEc || services.empty())
+            if (ec)
             {
-                const boost::system::error_code serviceEc =
-                    mapperEc
-                        ? mapperEc
-                        : boost::system::errc::make_error_code(
-                              boost::system::errc::no_such_file_or_directory);
-                BMCWEB_LOG_ERROR("Unable to resolve SPDM service for {}: {}",
-                                 objPath, serviceEc);
+                BMCWEB_LOG_ERROR("Failed to refresh the SPDM measurement {}",
+                                 ec);
                 task->state = "Aborted";
                 task->messages.emplace_back(
                     messages::resourceErrorsDetectedFormatError(
-                        "SPDM refresh", serviceEc.message()));
+                        "SPDM refresh",
+                        isSpdmResponderBusy(msg) ? "responder is busy; retry"
+                                                 : ec.message()));
                 finishSpdmMeasurementTask(task, objPath);
                 return;
             }
-            dbus::utility::async_method_call(
-                [objPath, task](const boost::system::error_code ec,
-                                sdbusplus::message_t& msg) {
-                    // The Status signal can arrive before this reply and end
-                    // the task.
-                    if (task->endTime)
-                    {
-                        return;
-                    }
-                    if (ec)
-                    {
-                        BMCWEB_LOG_ERROR(
-                            "Failed to refresh the SPDM measurement {}", ec);
-                        task->state = "Aborted";
-                        task->messages.emplace_back(
-                            messages::resourceErrorsDetectedFormatError(
-                                "SPDM refresh", isSpdmResponderBusy(msg)
-                                                    ? "responder is busy; retry"
-                                                    : ec.message()));
-                        finishSpdmMeasurementTask(task, objPath);
-                        return;
-                    }
-                },
-                services.front().first, objPath, spdmResponderIntf, "Refresh",
-                slotID, nonceVec, indices, static_cast<uint32_t>(0));
-        });
+        },
+        responder.front().first, objPath, spdmResponderIntf, "Refresh", slotID,
+        nonceVec, indices, static_cast<uint32_t>(0));
+}
+
+inline void handleSPDMGETSignedMeasurement(
+    crow::App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, const std::string& id)
+{
+    std::optional<std::string> nonce;
+    std::vector<uint8_t> nonceVec;
+    std::optional<uint8_t> slotID;
+    std::optional<std::vector<uint8_t>> indices;
+
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+    // the request body should either be empty (or pure whitespace),
+    // contain an empty json, or be fully valid
+    std::string body = req.body();
+    auto [first, last] = std::ranges::remove_if(body, isspace);
+    body.erase(first, last);
+    if (!body.empty() && body != "{}" &&
+        !json_util::readJsonAction(req, asyncResp->res, "Nonce", nonce,
+                                   "SlotId", slotID, "MeasurementIndices",
+                                   indices))
+    {
+        messages::unrecognizedRequestBody(asyncResp->res);
+        return;
+    }
+
+    // If nonce not provided by the client, the SPDM Requester shall
+    // generate the nonce. if slotid not provided by the client, the value
+    // shall be assumed to be `0` if "MeasurementIndices" not provided by
+    // the client, the value shall be assumed to be an array containing a
+    // single value of `255`
+    if (nonce)
+    {
+        if (nonce->size() != 64)
+        {
+            BMCWEB_LOG_ERROR(
+                "Invalid length for nonce hex string (should be 64)");
+            messages::actionParameterValueError(asyncResp->res, "Nonce",
+                                                "SPDMGetSignedMeasurements");
+            return;
+        }
+
+        try
+        {
+            nonceVec = redfish::stl_utils::hexStringToVector(*nonce);
+        }
+        catch ([[maybe_unused]] const std::invalid_argument& e)
+        {
+            BMCWEB_LOG_ERROR("Invalid character for nonce hex string in {}",
+                             *nonce);
+            messages::actionParameterValueError(asyncResp->res, "Nonce",
+                                                "SPDMGetSignedMeasurements");
+            return;
+        }
+    }
+    else
+    {
+        auto generatedNonce = generateSpdmNonce();
+        if (!generatedNonce)
+        {
+            messages::internalError(asyncResp->res);
+            return;
+        }
+        nonceVec = std::move(*generatedNonce);
+    }
+    if (!slotID)
+    {
+        BMCWEB_LOG_DEBUG("SlotID is not given, setting it to default value");
+        slotID = 0;
+    }
+    if (!indices)
+    {
+        BMCWEB_LOG_DEBUG(
+            "MeasurementIndices is not given, setting it to default value");
+        indices = std::vector<uint8_t>{};
+        indices.value().emplace_back(255);
+    }
+    else if (indices->empty())
+    {
+        BMCWEB_LOG_ERROR("Invalid measurement indices vector");
+        messages::actionParameterValueError(
+            asyncResp->res, "MeasurementIndices", "SPDMGetSignedMeasurements");
+        return;
+    }
+
+    // Only create a task for a responder that exists
+    constexpr std::array<std::string_view, 1> responderIntf = {
+        spdmResponderIntf};
+    dbus::utility::getDbusObjectReportNotFound(
+        std::string(rootSPDMDbusPath) + "/" + id, responderIntf,
+        std::bind_front(startSpdmMeasurement, asyncResp, id, *slotID,
+                        std::move(nonceVec), std::move(*indices),
+                        task::Payload(req)));
 }
 
 inline void populateDriveComponentIntegrityTarget(
