@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright OpenBMC Authors
 
 #include "async_resp.hpp"
+#include "dbus_utility.hpp"
 #include "http_response.hpp"
+#include "nvidia_update_service.hpp"
 #include "update_service.hpp"
 
 #include <boost/beast/http/status.hpp>
@@ -144,6 +146,31 @@ TEST(UpdateService, ParseHTTPSNegative)
 }
 
 // Nvidia code starts here
+
+TEST(UpdateService, BmcFirmwareDoesNotLinkManagementNic)
+{
+    const dbus::utility::MapperGetObject objects{
+        {"example.Nic",
+         {"xyz.openbmc_project.Inventory.Item.NetworkInterface"}},
+        {"example.Chassis", {"xyz.openbmc_project.Inventory.Item.Chassis"}},
+        {"example.Manager",
+         {"xyz.openbmc_project.Inventory.Item.ManagementService"}}};
+
+    EXPECT_FALSE(shouldLinkFirmwareNetworkAdapter(objects, true));
+    EXPECT_TRUE(shouldLinkFirmwareNetworkAdapter(objects, false));
+}
+
+TEST(UpdateService, FirmwareStillLinksDedicatedNetworkAdapter)
+{
+    // A dedicated NIC can itself be a chassis, but is not the BMC chassis.
+    const dbus::utility::MapperGetObject objects{
+        {"example.Nic",
+         {"xyz.openbmc_project.Inventory.Item.Chassis",
+          "xyz.openbmc_project.Inventory.Item.NetworkInterface"}}};
+
+    EXPECT_TRUE(shouldLinkFirmwareNetworkAdapter(objects, true));
+    EXPECT_TRUE(shouldLinkFirmwareNetworkAdapter(objects, false));
+}
 
 std::optional<MultiPartUpdate::UpdateParameters> parseParams(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,

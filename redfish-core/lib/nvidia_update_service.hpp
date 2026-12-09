@@ -61,6 +61,7 @@
 #include <utils/dbus_log_utils.hpp>
 #include <utils/fw_utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -903,16 +904,36 @@ inline static void appendProcessorRelatedItem(nlohmann::json& relatedItem,
     }
 }
 
+inline bool shouldLinkFirmwareNetworkAdapter(
+    const dbus::utility::MapperGetObject& objects, bool isBmcFirmware)
+{
+    if (!isBmcFirmware)
+    {
+        return true;
+    }
+
+    auto hasInterface = [&objects](std::string_view interface) {
+        return std::ranges::any_of(objects, [interface](const auto& object) {
+            return std::ranges::find(object.second, interface) !=
+                   object.second.end();
+        });
+    };
+    // A BMC chassis can also publish the management NIC's MAC. The NIC is
+    // not a separate target of the BMC firmware.
+    return !hasInterface("xyz.openbmc_project.Inventory.Item.Chassis") ||
+           !hasInterface(
+               "xyz.openbmc_project.Inventory.Item.ManagementService");
+}
+
 inline static void getRelatedItemsOther(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
-    const sdbusplus::message::object_path& association)
+    const sdbusplus::message::object_path& association, bool isBmcFirmware)
 {
     // Find supported device types.
     dbus::utility::async_method_call(
-        [aResp, association](
-            const boost::system::error_code& ec,
-            const std::vector<std::pair<std::string, std::vector<std::string>>>&
-                objects) {
+        [aResp, association,
+         isBmcFirmware](const boost::system::error_code& ec,
+                        const dbus::utility::MapperGetObject& objects) {
             if (ec)
             {
                 BMCWEB_LOG_ERROR("error_code = {}, error msg = {}", ec,
@@ -927,6 +948,9 @@ inline static void getRelatedItemsOther(
             nlohmann::json& relatedItem = aResp->res.jsonValue["RelatedItem"];
             nlohmann::json& relatedItemCount =
                 aResp->res.jsonValue["RelatedItem@odata.count"];
+
+            const bool linkNetworkAdapter =
+                shouldLinkFirmwareNetworkAdapter(objects, isBmcFirmware);
 
             for (const auto& object : objects)
             {
@@ -984,7 +1008,8 @@ inline static void getRelatedItemsOther(
                         getRelatedItemsSwitch(aResp, association);
                     }
 
-                    if (interfaces == "xyz.openbmc_project.Inventory."
+                    if (linkNetworkAdapter &&
+                        interfaces == "xyz.openbmc_project.Inventory."
                                       "Item.NetworkInterface")
                     {
                         getRelatedItemsNetworkAdapter(aResp, association);
@@ -997,7 +1022,7 @@ inline static void getRelatedItemsOther(
         "xyz.openbmc_project.ObjectMapper",
         "/xyz/openbmc_project/object_mapper",
         "xyz.openbmc_project.ObjectMapper", "GetObject", association.str,
-        std::array<const char*, 10>{
+        std::array<const char*, 11>{
             "xyz.openbmc_project.Inventory.Item.PowerSupply",
             "xyz.openbmc_project.Inventory.Item.Accelerator",
             "xyz.openbmc_project.Inventory.Item.PCIeDevice",
@@ -1006,6 +1031,7 @@ inline static void getRelatedItemsOther(
             "xyz.openbmc_project.Inventory.Item.Drive",
             "xyz.openbmc_project.Inventory.Item.Board",
             "xyz.openbmc_project.Inventory.Item.Chassis",
+            "xyz.openbmc_project.Inventory.Item.ManagementService",
             "xyz.openbmc_project.Inventory.Item.StorageController",
             "xyz.openbmc_project.Inventory.Item.NetworkInterface"});
 }
@@ -1016,7 +1042,7 @@ inline static void getRelatedItemsOther(
 */
 inline static void getRelatedItemsOthers(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp, const std::string& swId,
-    std::string inventoryPathIn = "")
+    std::string_view purpose, std::string inventoryPathIn = "")
 {
     BMCWEB_LOG_DEBUG("getRelatedItemsOthers enter");
 
@@ -1031,7 +1057,7 @@ inline static void getRelatedItemsOthers(
     dbus::utility::getSubTree(
         inventoryPathIn, 0,
         std::array<std::string_view, 1>{"xyz.openbmc_project.Software.Version"},
-        [aResp, swId](
+        [aResp, swId, isBmcFirmware = purpose == sw_util::bmcPurpose](
             const boost::system::error_code& ec,
             const std::vector<std::pair<
                 std::string,
@@ -1061,8 +1087,9 @@ inline static void getRelatedItemsOthers(
                 dbus::utility::getProperty<std::vector<std::string>>(
                     "xyz.openbmc_project.ObjectMapper", path.str + "/inventory",
                     "xyz.openbmc_project.Association", "endpoints",
-                    [aResp](const boost::system::error_code& errCodeAssoc,
-                            const std::vector<std::string>& resp) {
+                    [aResp, isBmcFirmware](
+                        const boost::system::error_code& errCodeAssoc,
+                        const std::vector<std::string>& resp) {
                         if (errCodeAssoc)
                         {
                             // The inventory association may be transiently
@@ -1083,7 +1110,8 @@ inline static void getRelatedItemsOthers(
                             sdbusplus::message::object_path associationPath(
                                 association);
 
-                            getRelatedItemsOther(aResp, associationPath);
+                            getRelatedItemsOther(aResp, associationPath,
+                                                 isBmcFirmware);
                         }
                     });
             }
@@ -2696,7 +2724,9 @@ inline void handleUpdateServiceSoftwareInventoryGet(
                                 }
                             }
                         }
-                        getRelatedItemsOthers(asyncResp, *swId, searchPath);
+                        getRelatedItemsOthers(asyncResp, *swId,
+                                              sw_util::otherPurpose,
+                                              searchPath);
                         const std::string& mutablePath = searchPath;
                         fw_util::getFwUpdateableStatus(asyncResp, swId,
                                                        mutablePath);

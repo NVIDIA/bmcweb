@@ -1478,7 +1478,7 @@ inline static void getRelatedItems(
     // Nvidia getRelatedItems start
     if (purpose == sw_util::otherPurpose || purpose == sw_util::bmcPurpose)
     {
-        getRelatedItemsOthers(asyncResp, swId);
+        getRelatedItemsOthers(asyncResp, swId, purpose);
     }
     // Nvidia getRelatedItems end
     else if (purpose == sw_util::biosPurpose)
