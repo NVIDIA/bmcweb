@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // All rights reserved.
 
+#include "bmcweb_config.h"
+
 #include "async_resp.hpp"
 #include "commit_image.hpp"
 #include "dbus_singleton.hpp"
@@ -374,6 +376,33 @@ TEST_F(ActiveSlotCheckTest, FailureIsKeptWhenOtherLookupsFinishLater)
     EXPECT_EQ(callbackCount, 0);
     EXPECT_EQ(asyncResp->res.result(),
               boost::beast::http::status::internal_server_error);
+}
+
+TEST(AppendProcessorRelatedItem, NamesTheProcessorOnce)
+{
+    const std::string processorUri =
+        "/redfish/v1/Systems/" + std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
+        "/Processors/CPU_0";
+    nlohmann::json relatedItem = nlohmann::json::array();
+
+    appendProcessorRelatedItem(relatedItem, "CPU_0");
+    appendProcessorRelatedItem(relatedItem, "CPU_0");
+
+    ASSERT_EQ(relatedItem.size(), size_t{1});
+    EXPECT_EQ(relatedItem[0]["@odata.id"], processorUri);
+}
+
+TEST(AppendProcessorRelatedItem, KeepsOtherItemsAndProcessors)
+{
+    const std::string chassisUri = "/redfish/v1/Chassis/CPU_0";
+    nlohmann::json relatedItem =
+        nlohmann::json::array({{{"@odata.id", chassisUri}}});
+
+    appendProcessorRelatedItem(relatedItem, "CPU_0");
+    appendProcessorRelatedItem(relatedItem, "CPU_1");
+
+    ASSERT_EQ(relatedItem.size(), size_t{3});
+    EXPECT_EQ(relatedItem[0]["@odata.id"], chassisUri);
 }
 
 } // namespace
