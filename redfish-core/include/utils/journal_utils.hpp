@@ -72,13 +72,8 @@ inline bool fillBMCJournalLogEntryJson(
         message += std::string(syslogID) + ": ";
     }
 
-    std::string msg = journal.getData("MESSAGE");
-    if (msg.empty())
-    {
-        BMCWEB_LOG_ERROR("Failed to read MESSAGE field");
-        return false;
-    }
-    message += std::string(msg);
+    // An empty MESSAGE is a valid journal record (e.g. a blank kernel line)
+    message += journal.getData("MESSAGE");
 
     // Get the severity from the PRIORITY field
     std::optional<long int> severity =
