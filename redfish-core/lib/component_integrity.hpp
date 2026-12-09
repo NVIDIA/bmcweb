@@ -743,7 +743,7 @@ inline void requestRoutesComponentIntegrity(App& app)
         });
 
     BMCWEB_ROUTE(app, "/redfish/v1/ComponentIntegrity/<str>/")
-        .privileges(redfish::privileges::getManagerAccount)
+        .privileges(redfish::privileges::getComponentIntegrity)
         .methods(
             boost::beast::http::verb::
                 get)([&app](const crow::Request& req,
@@ -834,14 +834,14 @@ inline void requestRoutesComponentIntegrity(App& app)
 
     BMCWEB_ROUTE(app, "/redfish/v1/ComponentIntegrity/<str>/"
                       "Actions/ComponentIntegrity.SPDMGetSignedMeasurements/")
-        .privileges(redfish::privileges::getManagerAccount)
+        .privileges(redfish::privileges::postComponentIntegrity)
         .methods(boost::beast::http::verb::post)(
             std::bind_front(handleSPDMGETSignedMeasurement, std::ref(app)));
 
     BMCWEB_ROUTE(app,
                  "/redfish/v1/ComponentIntegrity/<str>/"
                  "Actions/ComponentIntegrity.SPDMGetSignedMeasurements/data/")
-        .privileges(redfish::privileges::getManagerAccount)
+        .privileges(redfish::privileges::getComponentIntegrity)
         .methods(
             boost::beast::http::verb::
                 get)([&app](const crow::Request& req,
