@@ -494,15 +494,21 @@ inline void getCpuPortOemMetrics(
                         std::move(portStem), std::move(portIdxSuffix)));
 }
 
+// Only Item.Port endpoints, since pldm's PCIe telemetry object shares the
+// port's name on all_states.
+constexpr std::array<std::string_view, 1> processorPortInterfaces = {
+    "xyz.openbmc_project.Inventory.Item.Port"};
+
 inline void getProcessorPortData(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
     const std::string& cpuInventoryPath, const std::string& processorId,
     const std::string& portId)
 {
     BMCWEB_LOG_DEBUG("Get processor port data");
-    dbus::utility::getProperty<std::vector<std::string>>(
-        "xyz.openbmc_project.ObjectMapper", cpuInventoryPath + "/all_states",
-        "xyz.openbmc_project.Association", "endpoints",
+    dbus::utility::getAssociatedSubTreePaths(
+        sdbusplus::object_path(cpuInventoryPath + "/all_states"),
+        sdbusplus::object_path("/xyz/openbmc_project"), 0,
+        processorPortInterfaces,
         [aResp, processorId, portId,
          cpuInventoryPath](const boost::system::error_code& e,
                            const std::vector<std::string>& data) {
@@ -1536,9 +1542,10 @@ inline void afterGetProcessorSubtreeForMetrics(
         {
             continue;
         }
-        dbus::utility::getProperty<std::vector<std::string>>(
-            "xyz.openbmc_project.ObjectMapper", path + "/all_states",
-            "xyz.openbmc_project.Association", "endpoints",
+        dbus::utility::getAssociatedSubTreePaths(
+            sdbusplus::object_path(path + "/all_states"),
+            sdbusplus::object_path("/xyz/openbmc_project"), 0,
+            processorPortInterfaces,
             std::bind_front(afterGetAllStatesForMetrics, asyncResp, processorId,
                             portId, path));
         return;
