@@ -199,7 +199,7 @@ inline void defaultSystemURI(
 
 inline void handleChassisRedfishURL(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const sdbusplus::object_path& chassisPath,
+    const sdbusplus::message::object_path& chassisPath,
     const std::shared_ptr<RelatedItemCacheCollector>& cacheCollector = nullptr)
 {
     chassis_utils::getRedfishURL(chassisPath.str, [asyncResp, cacheCollector](
@@ -293,7 +293,7 @@ inline void getRelatedNetworkAdapterData(
                                 [cacheCollector](
                                     const std::shared_ptr<bmcweb::AsyncResp>&
                                         response,
-                                    const sdbusplus::object_path& path) {
+                                    const sdbusplus::message::object_path& path) {
                                     handleChassisRedfishURL(response, path,
                                                             cacheCollector);
                                 });
@@ -476,11 +476,11 @@ inline void addFabricSwitchRelatedItems(
 {
     for (const std::string& fabricPath : fabricPaths)
     {
-        sdbusplus::object_path fabricObjectPath(fabricPath);
+        sdbusplus::message::object_path fabricObjectPath(fabricPath);
         const std::string fabricId = fabricObjectPath.filename();
         for (const std::string& switchPath : switchPaths)
         {
-            sdbusplus::object_path switchObjectPath(switchPath);
+            sdbusplus::message::object_path switchObjectPath(switchPath);
             const std::string switchId = switchObjectPath.filename();
             std::string switchURI =
                 boost::urls::format("/redfish/v1/Fabrics/{}/Switches/{}",
