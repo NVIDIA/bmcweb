@@ -17,6 +17,33 @@ namespace redfish
 namespace
 {
 
+TEST(ERoTAssetMapping, EmptyAssetValuesCannotWin)
+{
+    const std::string populated = "from PLDM";
+    const std::string empty;
+    nlohmann::json json;
+    for (const char* key : {"SerialNumber", "Manufacturer"})
+    {
+        mapValidOrNullKeepExisting(json, key, &empty);
+        mapValidOrNullKeepExisting(json, key, &populated);
+        ASSERT_EQ(json[key], populated);
+        mapValidOrNullKeepExisting(json, key, &empty);
+        EXPECT_EQ(json[key], populated);
+    }
+}
+
+TEST(ERoTAssetMapping, PreservesNullAndOmission)
+{
+    nlohmann::json json;
+    const std::string empty;
+    const std::string unsupported = "NOT_SUPPORTED";
+    mapValidOrNullKeepExisting(json, "SerialNumber", nullptr);
+    mapValidOrNullKeepExisting(json, "SerialNumber", &unsupported);
+    EXPECT_FALSE(json.contains("SerialNumber"));
+    mapValidOrNullKeepExisting(json, "SerialNumber", &empty);
+    EXPECT_TRUE(json["SerialNumber"].is_null());
+}
+
 // =====================================================================
 // String — mapValidOrNull
 // =====================================================================

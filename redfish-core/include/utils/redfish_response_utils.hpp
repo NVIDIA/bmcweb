@@ -253,6 +253,17 @@ inline void mapValidOrNull(nlohmann::json& json, const std::string& key,
                        details::TombstonePolicy::schemaAllowsNull);
 }
 
+/** Keep an existing property value when a provider reports an empty string. */
+inline void mapValidOrNullKeepExisting(
+    nlohmann::json& json, const std::string& key, const std::string* value)
+{
+    if (value != nullptr && value->empty() && json.contains(key))
+    {
+        return;
+    }
+    mapValidOrNull(json, key, value);
+}
+
 /** @brief Nullable numeric property: type-max/NaN -> null. @tparam T type. */
 template <typename T>
 inline void mapValidOrNull(nlohmann::json& json, const std::string& key,

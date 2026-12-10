@@ -4088,8 +4088,8 @@ inline void getChassisManufacturer(
                 messages::internalError(asyncResp->res);
                 return;
             }
-            mapValidOrNull(asyncResp->res.jsonValue, "Manufacturer",
-                           &manufacturer);
+            mapValidOrNullKeepExisting(asyncResp->res.jsonValue, "Manufacturer",
+                                       &manufacturer);
         });
 }
 
@@ -4384,8 +4384,8 @@ inline void getChassisSerialNumber(
                 messages::internalError(asyncResp->res);
                 return;
             }
-            mapValidOrNull(asyncResp->res.jsonValue, "SerialNumber",
-                           &serialNumber);
+            mapValidOrNullKeepExisting(asyncResp->res.jsonValue, "SerialNumber",
+                                       &serialNumber);
         });
 }
 
