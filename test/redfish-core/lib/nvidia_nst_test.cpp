@@ -2,24 +2,31 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // All rights reserved.
 
+#include "bmcweb_config.h"
+
+#include "app.hpp"
 #include "async_resp.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "nvidia_nst.hpp"
+#include "nvidia_nst_manifest.hpp"
 #include "utils/json_utils.hpp"
 
 #include <asm-generic/errno.h>
 
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/status.hpp>
+#include <boost/beast/http/verb.hpp>
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
 
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <format>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -264,7 +271,7 @@ TEST(NvidiaNstRender, ComposesUrisFromTypedSettings)
     s.actuation.enabled = true;
     nlohmann::json json;
     renderSettings(json, "HGX_BMC_0", s);
-    EXPECT_EQ(json["@odata.type"], "#NvidiaNST.v1_0_0.NvidiaNST");
+    EXPECT_EQ(json["@odata.type"], "#NvidiaNST.v1_1_0.NvidiaNST");
     EXPECT_EQ(json["@odata.id"],
               "/redfish/v1/Managers/HGX_BMC_0/Oem/Nvidia/NST");
     EXPECT_EQ(json["TelemetryEnabled"], true);
@@ -272,6 +279,60 @@ TEST(NvidiaNstRender, ComposesUrisFromTypedSettings)
     // specification properties only: the D-Bus Transport is not exposed
     EXPECT_FALSE(json.contains("TransportProfile"));
     EXPECT_EQ(json["ActuationEnabled"], true);
+}
+
+TEST(NvidiaNstRender, LinksTheManifestViews)
+{
+    for (const char* managerId : {"BMC_0", "HGX_BMC_0"})
+    {
+        nlohmann::json json;
+        renderSettings(json, managerId, Settings{});
+        const std::string base = std::string("/redfish/v1/Managers/") +
+                                 managerId + "/Oem/Nvidia/NST";
+        EXPECT_EQ(json["SensorManifest"]["@odata.id"],
+                  base + "/SensorManifest");
+        EXPECT_EQ(json["KnobManifest"]["@odata.id"], base + "/KnobManifest");
+        EXPECT_EQ(json["SensorManifest"].size(), 1U);
+        EXPECT_EQ(json["KnobManifest"].size(), 1U);
+    }
+}
+
+// Without the telemetry settings object a Manager has no NST: the manifest
+// views are 404 like the NST resource, and no device lookup is made
+TEST(NvidiaNstManifestGet, NoSettingsObjectIsNotFound)
+{
+    for (nvidia_nst_manifest::Kind kind :
+         {nvidia_nst_manifest::Kind::Sensor, nvidia_nst_manifest::Kind::Knob})
+    {
+        auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+        afterManifestNstLookup(
+            kind, asyncResp, "BMC_0",
+            boost::system::error_code(EBADR, boost::system::generic_category()),
+            dbus::utility::MapperGetObject{});
+        EXPECT_EQ(asyncResp->res.result(),
+                  boost::beast::http::status::not_found);
+        EXPECT_FALSE(asyncResp->res.jsonValue.contains("@odata.id"));
+    }
+}
+
+TEST(NvidiaNstManifestGet, EmptyLookupIsNotFound)
+{
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    afterManifestNstLookup(nvidia_nst_manifest::Kind::Sensor, asyncResp,
+                           "BMC_0", boost::system::error_code{},
+                           dbus::utility::MapperGetObject{});
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::not_found);
+}
+
+TEST(NvidiaNstManifestGet, LookupFailureIsInternalError)
+{
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    afterManifestNstLookup(
+        nvidia_nst_manifest::Kind::Knob, asyncResp, "BMC_0",
+        boost::system::error_code(EIO, boost::system::generic_category()),
+        dbus::utility::MapperGetObject{});
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
 }
 
 TEST(NvidiaNstRender, DefaultsRenderEmptyEndpoint)
@@ -1868,6 +1929,33 @@ TEST(NvidiaNstPatch, IngressIsAKnownReadOnlyProperty)
         ingress));
     EXPECT_EQ(req(actuationEndpoint), "quic://10.0.0.9");
     EXPECT_FALSE(ingress);
+}
+
+TEST(NvidiaNstPatch, ManifestLinksAreKnownReadOnlyProperties)
+{
+    // GET links both views, so a write of either link is PropertyNotWritable
+    // and not PropertyUnknown; the handler answers before reading D-Bus
+    for (const char* property : {"SensorManifest", "KnobManifest"})
+    {
+        App app;
+        std::error_code ec;
+        crow::Request request(
+            crow::Request::Body{
+                boost::beast::http::verb::patch,
+                std::format("/redfish/v1/Managers/{}/Oem/Nvidia/NST/",
+                            BMCWEB_REDFISH_MANAGER_URI_NAME),
+                11,
+                std::format(R"({{"{}": {{"@odata.id": "/redfish/v1/"}}}})",
+                            property)},
+            ec);
+        request.addHeader(boost::beast::http::field::content_type,
+                          "application/json");
+        auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+        handleNstPatch(app, request, asyncResp,
+                       std::string(BMCWEB_REDFISH_MANAGER_URI_NAME));
+        expectPropertyMessage(asyncResp->res, property, "PropertyNotWritable",
+                              property);
+    }
 }
 
 } // namespace

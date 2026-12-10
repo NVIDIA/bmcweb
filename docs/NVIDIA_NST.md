@@ -14,11 +14,11 @@ The NST specification (15.1) requires that streaming telemetry be configurable
 through Redfish under a vendor OEM path, and that implementations document the
 path they chose. This is that documentation.
 
-| URI                                                       | Verbs      | Privilege                     | Code                                                            |
-| --------------------------------------------------------- | ---------- | ----------------------------- | --------------------------------------------------------------- |
-| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST`                | GET, PATCH | Login (GET), ConfigureManager | `redfish-core/lib/nvidia_nst.hpp`, `requestRoutesNvidiaNst`     |
-| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST/SensorManifest` | GET        | Login                         | `redfish-core/lib/nvidia_nst_manifest.hpp`, `handleManifestGet` |
-| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST/KnobManifest`   | GET        | Login                         | `redfish-core/lib/nvidia_nst_manifest.hpp`, `handleManifestGet` |
+| URI                                                       | Verbs      | Privilege                     | Code                                                                                      |
+| --------------------------------------------------------- | ---------- | ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST`                | GET, PATCH | Login (GET), ConfigureManager | `redfish-core/lib/nvidia_nst.hpp`, `requestRoutesNvidiaNst`                               |
+| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST/SensorManifest` | GET        | Login                         | `redfish-core/lib/nvidia_nst.hpp`, `handleManifestGet`; body in `nvidia_nst_manifest.hpp` |
+| `/redfish/v1/Managers/<id>/Oem/Nvidia/NST/KnobManifest`   | GET        | Login                         | `redfish-core/lib/nvidia_nst.hpp`, `handleManifestGet`; body in `nvidia_nst_manifest.hpp` |
 
 `<id>` is the one Manager of this bmcweb (`BMCWEB_REDFISH_MANAGER_URI_NAME`,
 checked in `handleNstGet`, `handleNstPatch` and `handleManifestGet`); any other
@@ -31,9 +31,14 @@ called from `extendManagerOEM`) only when the NST telemetry settings object
 NST (a CPU-only BMC, whose image does not install the NST settings) shows no
 link, and the resource itself is 404 there.
 
+The NST resource links its two manifest views as `SensorManifest` and
+`KnobManifest` (`renderSettings`). The views exist only where the resource does:
+without the NST telemetry settings object they are 404 too
+(`nvidia_nst::handleManifestGet`, `afterManifestNstLookup`).
+
 ## The configuration resource
 
-`@odata.type` `#NvidiaNST.v1_0_0.NvidiaNST`, schema
+`@odata.type` `#NvidiaNST.v1_1_0.NvidiaNST`, schema
 `redfish-core/schema/oem/nvidia/csdl/NvidiaNST_v1.xml`.
 
 | Property            | Type    | Specification 15.1 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -44,10 +49,15 @@ link, and the resource itself is 404 there.
 | `ActuationEnabled`  | boolean | yes                | actuation channel on or off (specification chapter 14)                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ActuationEndpoint` | string  | yes                | where this Manager's actuation connection goes, composed from the actuation settings object on both Managers (`scheme://Address:Port`, empty string = no destination). Gateway Manager (BMC): `quic://host:port`, read/write, port omitted on write is 9095. Producer Manager (HMC, AMC): `tcp://host:port`, read-only; bmcweb keeps the object at the telemetry destination on every `TelemetryEndpoint` write (TCP is the specification's in-system actuation protocol) |
 | `Ingress`           | object  | yes                | gateway Manager only, read-only, from the ingress settings object: `Telemetry` = `udp://Address:Port`, `Actuation` = `tcp://Address:Port` (schemes from `TelemetryProtocol` and `ActuationProtocol`), where the gateway of this BMC listens for the producers of the system; the key is absent when the object is                                                                                                                                                         |
+| `SensorManifest`    | link    | no (15.4, draft)   | link to the sensor manifest view of this Manager (see The manifest views)                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `KnobManifest`      | link    | no (15.5, draft)   | link to the knob manifest view of this Manager (see The manifest views)                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 The resource carries no property outside the specification (decision of 16 Nov
 2026: no Redfish property outside the NST specification until the NST team
-agrees to extend the schema); every section 15.1 property is served.
+agrees to extend the schema); every section 15.1 property is served. The
+exceptions are the `SensorManifest` and `KnobManifest` links (NvidiaNST v1_1_0):
+the specification defines the two views but no link to them, and the
+specification change that adds the links is pending.
 
 ### Shape: which Manager gets which properties
 
@@ -123,10 +133,11 @@ a stored switch on with no destination or a transport the policy no longer
 allows can never lock the operator out. The flow is switches off, then the
 endpoints repaired in one PATCH, then switches on.
 
-On both Managers a PATCH that carries `Ingress` is `PropertyNotWritable`; the
-handler lists `ActuationEndpoint` and `Ingress` in `readJsonPatch` so that they
-are known read-only properties where they are read-only, not `PropertyUnknown`.
-Any property outside the list is still rejected by `readJsonPatch` as
+On both Managers a PATCH that carries `Ingress`, `SensorManifest` or
+`KnobManifest` is `PropertyNotWritable`; the handler lists `ActuationEndpoint`,
+`Ingress` and the two manifest links in `readJsonPatch` so that they are known
+read-only properties where they are read-only, not `PropertyUnknown`. Any
+property outside the list is still rejected by `readJsonPatch` as
 `PropertyUnknown` (`handleNstPatch`, test
 `NvidiaNstPatch.TransportProfileIsAnUnknownProperty`).
 
@@ -245,6 +256,7 @@ in every case. A serialised write path is a later change.
 | `TelemetryEnabled` true with no destination                                                                                     | 400 `PropertyValueConflict`, naming `TelemetryEnabled` and `TelemetryEndpoint`    | `planWrites`, destination check     |
 | `ActuationEndpoint` in the request on a producer Manager (no ingress object)                                                    | 405 `PropertyNotWritable`, naming `ActuationEndpoint`                             | `planWrites`, shape check           |
 | `Ingress` in the request, either Manager                                                                                        | 405 `PropertyNotWritable`, naming `Ingress`                                       | `handleNstPatch`                    |
+| `SensorManifest` or `KnobManifest` in the request, either Manager                                                               | 405 `PropertyNotWritable`, naming that property                                   | `handleNstPatch`                    |
 | a non-string value (number, `null`) for any string property, a non-boolean for a switch; `null` never clears a destination      | 400 `PropertyValueTypeError`, before any shape or lock check                      | `readJsonPatch`                     |
 | body `{}`, a JSON array or a bare JSON string                                                                                   | 400 `EmptyJSON` (generic bmcweb reply for a body without properties)              | `readJsonPatch`                     |
 | non-JSON text, an empty body, truncated JSON                                                                                    | 400 `MalformedJSON`                                                               | `readJsonPatch`                     |
@@ -456,10 +468,10 @@ from two sources (`namespace nvidia_nst_manifest`):
   `/xyz/openbmc_project/telemetry/nst/devices/<urn>`, interface
   `com.nvidia.Telemetry.Nst.Device`. bmcweb assumes neither a service name nor a
   path: it asks the mapper for every object implementing the interface with one
-  `GetSubTree` from `/`, depth 0 (`handleManifestGet`), takes one entry per
-  (service, path) pair of the answer (`deviceObjectsOf`), and reads each with
-  one `GetAll` of the `Device` interface (`afterDeviceSubTree`, `unpackDevice`).
-  The objects of all producers form one device list.
+  `GetSubTree` from `/`, depth 0 (`getManifest`), takes one entry per (service,
+  path) pair of the answer (`deviceObjectsOf`), and reads each with one `GetAll`
+  of the `Device` interface (`afterDeviceSubTree`, `unpackDevice`). The objects
+  of all producers form one device list.
 - the static sensor manifest
   `/usr/share/nst/schemas/sensor-manifest.static.json` (`staticManifestPath`),
   which the schema database build of nvidia-tal installs beside the compiled
@@ -519,6 +531,11 @@ the identifier. Neither body carries a service name or an object path, and
 neither carries a member the specification does not define; `@odata.id`,
 `@odata.type`, `Id` and `Name` are the members every Redfish resource has.
 
+Before any device lookup the route handler (`nvidia_nst::handleManifestGet`)
+looks up the NST telemetry settings object, as the NST resource needs it:
+without it both views are 404 (`ResourceNotFound`), and another failure of that
+lookup is 500 (`afterManifestNstLookup`).
+
 The ETag is the one bmcweb computes from the body of every successful GET; no
 separate manifest version is kept. No device object is an empty view, not an
 error: the mapper's own not-found answer or an empty subtree
@@ -565,9 +582,10 @@ settings objects for it.
 - Subscription (specification 1.5.1 section 15.3, draft).
 - The schema of the manifest views in the dgx/redfish schema pack: the
   `SensorManifest` and `KnobManifest` entity types and their mockup objects are
-  proposed in dgx/redfish!1778. The CSDL block added here is the block of that
-  proposal, so `scripts/update_nvidia_schemas.py` reproduces it once the
-  proposal is merged and `scripts/nvidia_schema_version` is moved to it.
+  proposed in dgx/redfish!1778, and so are the two links in the
+  `NvidiaNST.v1_1_0` block. The CSDL added here is the file of that proposal, so
+  `scripts/update_nvidia_schemas.py` reproduces it once the proposal is merged
+  and `scripts/nvidia_schema_version` is moved to it.
 - The dgx/redfish schema pack carries `NvidiaNST_v1.xml` and the mockup objects
   `Managers/<id>/Oem/Nvidia/NST/index.json` for the VR NVL72 BMC and HMC
   (dgx/redfish!1755, merged on dgx/redfish develop as dbc89840, 1 December 2026,
@@ -600,6 +618,7 @@ settings objects for it.
 | 6   | `redfish: NST PATCH answers 200 with no body; 204 retired`                | `nvidia_nst.hpp` (`replyStored`, `writeSettings`, `afterGetForPatch`, header comment), `nvidia_nst_test.cpp`, this document                                                                                                                                                                                                                                                   | the reply rules in `Replies` and `Status`; `NvidiaNstReply.StoredIsOkWithoutABody`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |                                                                                                                                                                                                                                                        |
 | 7   | `redfish: NST telemetry, actuation and ingress settings objects per 15.1` | `nvidia_nst.hpp` (`Telemetry`, `Actuation`, `Ingress`, `Settings`, `unpackTelemetry`, `unpackActuation`, `unpackIngress`, `schemeOf*`, `*TransportForScheme`, `schemeOrDefault`, `renderSettings`, `readSettings`, `actuationObjectError`, `Write`, `PatchRequest`, `transportAllowed`, `planWrites`, `handleNstPatch`, header comment), `nvidia_nst_test.cpp`, this document | `NvidiaNstShape.FollowsTheIngressObject`, `NvidiaNstRender.Gateway*`, `IngressSchemesFollowTheProtocolProperties`, `ProducerRendersTheStoredActuationObject`, `UnpackReadsTheThreeObjects`, `UnknownTransportFallsBackToTheChannelDefault`, `NvidiaNstGetAllError.AbsentIngressObjectMeansProducer`, `AbsentActuationObjectIs500`, `NvidiaNstPlan.ActuationEndpoint*`, `TelemetryWriteKeepsTheDestinationsEqual`, `ClearingOneDestinationAloneIsRefused`, `StoredDifferenceDoesNotLockTheSwitchesOff`, `SwitchOffOnlyIsAlwaysAccepted`, `ActuationOn*`, `ProducerRefusesActuationEndpointWrite`, `ProducerTelemetryEndpointMovesTheActuationObject`, `SwitchingOffWorksWithAnEmptyActuationDestination`, `NvidiaNstPatch.IngressIsAKnownReadOnlyProperty`; the write-order expectations of the earlier `NvidiaNstPlan.*` cases now include the producer's actuation object | unit tests run natively on the development host (53 cases, 31 before); bench proof pending (BMC GET shows `ActuationEndpoint` and `Ingress` from the three objects, HMC GET shows the `tcp://` actuation object following a `TelemetryEndpoint` PATCH) |
 | 8   | `redfish: NST SensorManifest and KnobManifest views on the Manager`       | `nvidia_nst_manifest.hpp`, `nvidia_nst.hpp` (the two routes), `NvidiaNST_v1.xml` (two entity types, `Map`, `Knob`, `KnobType`), `include/dbus_utility.hpp` (two variant alternatives), `generated/enums/nvidia_nst.hpp` (generated from `KnobType`, not used), `nvidia_nst_manifest_test.cpp`, `test/meson.build`, this document                                              | `NvidiaNstManifestCompose.*` (rows joined from ids, only the specified members, device schema members without a value left out, fixed order, empty inputs, missing file, knob type unchanged, `Index` left out), `NvidiaNstManifestStatic.AbsentFileIsAnEmptyObject`, `NvidiaNstManifestCollect.*` (one list from every service and path, the five properties unpacked, bodies independent of service and path, resource members)                                                                                                                                                                                                                                                                                                                                                                                                                                          | unit-test CI in the develop CI image, 2 December 2026 (format checks, `-Dwerror=true` build, every test binary, clang-tidy, ASan/UBSan test run, coverage, `run-ci`); not yet read on a system whose producers publish the device objects              |
+| 9   | `redfish: link the NST manifest views from the NST resource`              | `nvidia_nst.hpp` (`renderSettings`, `afterManifestNstLookup`, `handleManifestGet`, the two routes, the two links read-only in `handleNstPatch`), `nvidia_nst_manifest.hpp` (`getManifest`), `NvidiaNST_v1.xml` (the two links in `NvidiaNST.v1_1_0`), `nvidia_nst_test.cpp`, this document                                                                                    | `NvidiaNstRender.LinksTheManifestViews`, `NvidiaNstManifestGet.*` (no settings object or an empty answer is 404, another lookup failure is 500), `NvidiaNstPatch.ManifestLinksAreKnownReadOnlyProperties`; `NvidiaNstRender.ComposesUrisFromTypedSettings` expects `v1_1_0`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | unit-test CI; not yet read on a system                                                                                                                                                                                                                 |
 
 ### Rule to test
 
@@ -634,13 +653,15 @@ settings objects for it.
 | device objects of every service and path form one list, one entry per owner; the five `Device` properties are unpacked by name and type; the bodies do not depend on service, path or answer order                                                                                                                                                                                                        | `NvidiaNstManifestCollect.*` (`nvidia_nst_manifest_test.cpp`)                                                                                                  |
 | the lookup: the mapper's not-found and an answer without an object are an empty view; any other lookup failure (EIO, EACCES, EHOSTUNREACH, ETIMEDOUT) is 500 without a view; a `Device` property of another type and a failed `GetAll` are 500, also after a well-formed reply of another object; properties of the defined types are served                                                              | `NvidiaNstManifestLookup.*` (`nvidia_nst_manifest_test.cpp`)                                                                                                   |
 | a schema the file does not know is the `Id` alone; a period outside 0 to the largest signed 64-bit value is served as 0; the knobs of one device in several objects are one order; an object without a `DeviceUUIDv8` is left out of both views                                                                                                                                                           | the `NvidiaNstManifestCompose` and `NvidiaNstManifestCollect` cases named after these rules (`nvidia_nst_manifest_test.cpp`)                                   |
+| the NST resource is `NvidiaNST.v1_1_0` and links `SensorManifest` and `KnobManifest` of its own Manager; without the NST telemetry settings object both views are 404, another failure of that lookup is 500; a PATCH of either link is `PropertyNotWritable`                                                                                                                                             | `NvidiaNstRender.LinksTheManifestViews`, `NvidiaNstManifestGet.*`, `NvidiaNstPatch.ManifestLinksAreKnownReadOnlyProperties`                                    |
 
 The D-Bus round trips (the three `GetAll` of `readSettings`, sequential `Set` on
 the two writable objects) are not unit tested; they are covered by the bench
 suite rows above (CTL-27 reads and writes the HMC resource through
 `Managers/HGX_BMC_0`). The round trips of the manifest views (the mapper
-subtree, one `GetAll` per device object) are not unit tested either; they need a
-system whose producers publish the device objects.
+subtree, one `GetAll` per device object, and the settings object lookup before
+them) are not unit tested either; they need a system whose producers publish the
+device objects.
 
 ### How to run the tests
 

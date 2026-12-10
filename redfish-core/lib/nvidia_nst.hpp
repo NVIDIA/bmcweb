@@ -624,11 +624,15 @@ inline void addManagerLinkIfPresent(
 inline void renderSettings(nlohmann::json& json, const std::string& managerId,
                            const Settings& s)
 {
-    json["@odata.type"] = "#NvidiaNST.v1_0_0.NvidiaNST";
+    json["@odata.type"] = "#NvidiaNST.v1_1_0.NvidiaNST";
     json["@odata.id"] = boost::urls::format(
         "/redfish/v1/Managers/{}/Oem/Nvidia/NST", managerId);
     json["Id"] = "NST";
     json["Name"] = "NST streaming telemetry and actuation configuration";
+    json["SensorManifest"]["@odata.id"] = boost::urls::format(
+        "/redfish/v1/Managers/{}/Oem/Nvidia/NST/SensorManifest", managerId);
+    json["KnobManifest"]["@odata.id"] = boost::urls::format(
+        "/redfish/v1/Managers/{}/Oem/Nvidia/NST/KnobManifest", managerId);
     json["TelemetryEnabled"] = s.telemetry.enabled;
     json["TelemetryEndpoint"] = composeEndpoint(
         telemetryScheme(s.telemetry), s.telemetry.address, s.telemetry.port);
@@ -1210,21 +1214,34 @@ inline void handleNstPatch(App& app, const crow::Request& req,
     std::optional<bool> actuationEnabled;
     std::optional<std::string> actuationEndpoint;
     std::optional<nlohmann::json> ingress;
+    std::optional<nlohmann::json> sensorManifest;
+    std::optional<nlohmann::json> knobManifest;
     // readJsonPatch rejects any property outside this list as
     // PropertyUnknown (400): the resource has specification properties only.
-    // Ingress is listed so that a write of it is PropertyNotWritable, the
-    // reply for a known read-only property.
+    // Ingress and the two manifest links are listed so that a write of them
+    // is PropertyNotWritable, the reply for a known read-only property.
     if (!json_util::readJsonPatch(
             req, asyncResp->res, "TelemetryEnabled", telemetryEnabled,
             "TelemetryEndpoint", telemetryEndpoint, "ActuationEnabled",
             actuationEnabled, "ActuationEndpoint", actuationEndpoint, "Ingress",
-            ingress))
+            ingress, "SensorManifest", sensorManifest, "KnobManifest",
+            knobManifest))
     {
         return;
     }
     if (ingress)
     {
         messages::propertyNotWritable(asyncResp->res, "Ingress");
+        return;
+    }
+    if (sensorManifest)
+    {
+        messages::propertyNotWritable(asyncResp->res, "SensorManifest");
+        return;
+    }
+    if (knobManifest)
+    {
+        messages::propertyNotWritable(asyncResp->res, "KnobManifest");
         return;
     }
     auto patch = std::make_shared<PatchRequest>();
@@ -1256,6 +1273,51 @@ inline void handleNstPatch(App& app, const crow::Request& req,
     readSettings(std::bind_front(afterGetForPatch, asyncResp, patch));
 }
 
+/** The manifest views exist only where the NST resource does: without the
+ *  telemetry settings object this Manager has no NST, and both views are
+ *  404 like the resource itself. Another lookup failure is 500. */
+inline void afterManifestNstLookup(
+    nvidia_nst_manifest::Kind kind,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& managerId, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    const char* view = nvidia_nst_manifest::segmentOf(kind);
+    if (ec && !isObjectMapperNotFound(ec))
+    {
+        BMCWEB_LOG_ERROR("NST settings lookup for {} failed: {}", view, ec);
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    if (ec || object.empty())
+    {
+        BMCWEB_LOG_DEBUG("No NST settings object, no {}", view);
+        messages::resourceNotFound(asyncResp->res, view, view);
+        return;
+    }
+    nvidia_nst_manifest::getManifest(kind, asyncResp, managerId);
+}
+
+inline void handleManifestGet(
+    nvidia_nst_manifest::Kind kind, App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& managerId)
+{
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+    if (managerId != BMCWEB_REDFISH_MANAGER_URI_NAME)
+    {
+        messages::resourceNotFound(asyncResp->res, "Manager", managerId);
+        return;
+    }
+    constexpr std::array<std::string_view, 1> interfaces = {telemetryIface};
+    dbus::utility::getDbusObjectReportNotFound(
+        telemetryPath, interfaces,
+        std::bind_front(afterManifestNstLookup, kind, asyncResp, managerId));
+}
+
 } // namespace nvidia_nst
 
 inline void requestRoutesNvidiaNst(App& app)
@@ -1274,12 +1336,12 @@ inline void requestRoutesNvidiaNst(App& app)
                  "/redfish/v1/Managers/<str>/Oem/Nvidia/NST/SensorManifest/")
         .privileges(redfish::privileges::getManager)
         .methods(boost::beast::http::verb::get)(
-            std::bind_front(nvidia_nst_manifest::handleManifestGet,
+            std::bind_front(nvidia_nst::handleManifestGet,
                             nvidia_nst_manifest::Kind::Sensor, std::ref(app)));
     BMCWEB_ROUTE(app, "/redfish/v1/Managers/<str>/Oem/Nvidia/NST/KnobManifest/")
         .privileges(redfish::privileges::getManager)
         .methods(boost::beast::http::verb::get)(
-            std::bind_front(nvidia_nst_manifest::handleManifestGet,
+            std::bind_front(nvidia_nst::handleManifestGet,
                             nvidia_nst_manifest::Kind::Knob, std::ref(app)));
     if constexpr (BMCWEB_NVIDIA_NST_SECURITY_POLICY)
     {
