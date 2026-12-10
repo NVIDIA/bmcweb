@@ -891,6 +891,18 @@ inline static void getRelatedItemsNetworkAdapter(
         });
 }
 
+inline static void appendProcessorRelatedItem(nlohmann::json& relatedItem,
+                                              const std::string& processorId)
+{
+    std::string itemPath =
+        "/redfish/v1/Systems/" + std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
+        "/Processors/" + processorId;
+    if (!relatedItemAlreadyPresent(relatedItem, itemPath))
+    {
+        relatedItem.push_back({{"@odata.id", itemPath}});
+    }
+}
+
 inline static void getRelatedItemsOther(
     const std::shared_ptr<bmcweb::AsyncResp>& aResp,
     const sdbusplus::message::object_path& association)
@@ -938,11 +950,8 @@ inline static void getRelatedItemsOther(
                         interfaces == "xyz.openbmc_project."
                                       "Inventory.Item.Cpu")
                     {
-                        relatedItem.push_back(
-                            {{"@odata.id",
-                              "/redfish/v1/Systems/" +
-                                  std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
-                                  "/Processors/" + association.filename()}});
+                        appendProcessorRelatedItem(relatedItem,
+                                                   association.filename());
                     }
 
                     if (interfaces == "xyz.openbmc_project.Inventory."
