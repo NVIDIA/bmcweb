@@ -40,15 +40,10 @@
  */
 #pragma once
 
-#include "bmcweb_config.h"
-
-#include "app.hpp"
 #include "async_resp.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
-#include "http_request.hpp"
 #include "logging.hpp"
-#include "query.hpp"
 #include "utils/dbus_utils.hpp"
 
 #include <boost/system/error_code.hpp>
@@ -621,20 +616,13 @@ inline void afterDeviceSubTree(
     }
 }
 
-inline void handleManifestGet(
-    Kind kind, App& app, const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& managerId)
+/** Compose one view for a Manager that has NST; the route handler
+ *  (nvidia_nst::handleManifestGet) checks the Manager id and that NST is
+ *  present first. */
+inline void getManifest(Kind kind,
+                        const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+                        const std::string& managerId)
 {
-    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
-    {
-        return;
-    }
-    if (managerId != BMCWEB_REDFISH_MANAGER_URI_NAME)
-    {
-        messages::resourceNotFound(asyncResp->res, "Manager", managerId);
-        return;
-    }
     auto c = std::make_shared<Collect>();
     c->asyncResp = asyncResp;
     c->managerId = managerId;

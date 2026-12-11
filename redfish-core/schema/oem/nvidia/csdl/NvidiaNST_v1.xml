@@ -306,6 +306,18 @@
           <Annotation Term="OData.LongDescription" String="This property shall contain a link to a resource collection of type `CertificateCollection` that holds the client identity certificate the BMC presents to the NST Edge referenced by `TelemetryEndpoint` and `ActuationEndpoint` as part of TLS handshaking, when that server requests client authentication.  The collection applies to the `quic://host:port` form of the endpoints defined by the NVIDIA Streaming Telemetry (NST) Protocol Specification, because QUIC carries a TLS 1.3 handshake; the `udp://host:port` form uses no TLS and does not use the collection.  The factory default is an empty collection, and the collection holds at most one member.  The link is read-only; the linked collection supports GET and POST and its members GET and DELETE."/>
           <Annotation Term="OData.AutoExpandReferences"/>
         </NavigationProperty>
+        <NavigationProperty Name="SensorManifest" Type="NvidiaNST.v1_0_0.SensorManifest" ContainsTarget="true" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The link to the NST sensor manifest of this Manager."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain a link to a resource of type `SensorManifest` that contains the NST sensor manifest of this Manager: the sensor types, the device schemas and the sensors of every device that the producers of this Manager stream."/>
+          <Annotation Term="OData.AutoExpandReferences"/>
+        </NavigationProperty>
+        <NavigationProperty Name="KnobManifest" Type="NvidiaNST.v1_0_0.KnobManifest" ContainsTarget="true" Nullable="false">
+          <Annotation Term="OData.Permissions" EnumMember="OData.Permission/Read"/>
+          <Annotation Term="OData.Description" String="The link to the NST knob manifest of this Manager."/>
+          <Annotation Term="OData.LongDescription" String="This property shall contain a link to a resource of type `KnobManifest` that contains the actuation knobs that the producers of this Manager announce."/>
+          <Annotation Term="OData.AutoExpandReferences"/>
+        </NavigationProperty>
       </EntityType>
     </Schema>
   </edmx:DataServices>
