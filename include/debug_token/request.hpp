@@ -18,17 +18,23 @@
 
 #include "component_integrity.hpp"
 #include "dbus_utility.hpp"
+#include "debug_token/base.hpp"
 #include "debug_token/request_utils.hpp"
 #include "debug_token/unified/request.hpp"
 #include "nvidia_messages.hpp"
 #include "task.hpp"
+#include "utils/dbus_utils.hpp"
+
+#include <sdbusplus/message/native_types.hpp>
 
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -53,8 +59,8 @@ using ResultCallback =
  * ensure proper lifetime management during asynchronous operations.
  *
  * The class provides two operation initiation methods:
- * - Chassis-based discovery: Automatically discovers all SPDM responders
- *   and aggregates their results
+ * - Discovery: Aggregates results from SPDM responders, filtering by debug
+ *   token action objects when any are present
  * - Direct service/object path: Uses provided service and object path
  *   directly for single responder operations
  *
@@ -77,13 +83,11 @@ class Handler : public std::enable_shared_from_this<Handler>
     Handler(Handler&&) = delete;
     Handler& operator=(Handler&&) = delete;
     /**
-     * @brief Start an aggregated SPDM operation for all discovered responders
+     * @brief Start an aggregated SPDM debug token request
      *
-     * This function initiates SPDM token request operations for all SPDM
-     * responders discovered in the system. It creates a shared pointer to a new
-     * Handler object and initializes it with the provided token type and
-     * callback function. The handler automatically discovers all available
-     * SPDM responder services and aggregates their results.
+     * When debug token action objects are present, only matching SPDM
+     * responders are queried. When no action objects are found, all discovered
+     * SPDM responders are queried.
      *
      * @param tokenRequestType The token type for the SPDM operation
      * @param taskPointer The task data for the operation
@@ -167,7 +171,17 @@ class Handler : public std::enable_shared_from_this<Handler>
             task->percentComplete =
                 static_cast<int>(100 * completedObjects / enumeratedObjects);
         }
-        if (completedObjects == 0)
+        if (requestType == TokenType::DebugTokenRequest && requests.empty())
+        {
+            task->messages.emplace_back(
+                messages::resourceErrorsDetectedFormatError(
+                    "Debug token request acquisition",
+                    "No valid debug token request responses"));
+            task->state = "Exception";
+            task->messages.emplace_back(
+                messages::taskCompletedWarning(std::to_string(task->index)));
+        }
+        else if (completedObjects == 0)
         {
             task->messages.emplace_back(
                 messages::resourceErrorsDetectedFormatError(
@@ -229,7 +243,7 @@ class Handler : public std::enable_shared_from_this<Handler>
     std::vector<std::vector<uint8_t>> requests;
 
     /**
-     * @brief Acquire token requests for all SPDM responders
+     * @brief Discover SPDM responders for token requests
      *
      * This function initiates the SPDM operation by discovering all available
      * SPDM responder interfaces in the system. It performs a subtree query
@@ -264,7 +278,7 @@ class Handler : public std::enable_shared_from_this<Handler>
      *
      * @note If no SPDM responders are found or an error occurs, the operation
      *       is terminated with an appropriate error message
-     * @note All discovered responders will have operations initiated
+     * @note Responders are filtered when debug token action objects exist
      */
     void subTreeHandler(const std::shared_ptr<Handler>& /*unused*/,
                         const boost::system::error_code& ec,
@@ -272,9 +286,7 @@ class Handler : public std::enable_shared_from_this<Handler>
     {
         if (ec)
         {
-            BMCWEB_LOG_ERROR("DebugToken SPDM error: "
-                             "GetSubTreePaths error: {}",
-                             ec.message());
+            BMCWEB_LOG_ERROR("Failed to enumerate SPDM responders: {}", ec);
             return;
         }
         if (resp.empty())
@@ -297,7 +309,67 @@ class Handler : public std::enable_shared_from_this<Handler>
                 }
             }
         }
-        run(objects);
+        constexpr std::array<std::string_view, 1> interfaces = {
+            debugTokenActionIntf};
+        dbus::utility::getSubTreeReportNotFound(
+            std::string(debugTokenBasePath), 0, interfaces,
+            std::bind_front(&Handler::filterDebugTokenResponders,
+                            shared_from_this(), std::move(objects)));
+    }
+
+    /**
+     * @brief Start aggregate requests for eligible SPDM responders
+     *
+     * Match the last component of each SPDM responder path against the object
+     * names returned for DebugToken.Action. Report unmatched responders as
+     * unsupported. If ObjectMapper reports ResourceNotFound or returns an
+     * empty subtree, query all discovered responders. Other lookup errors
+     * stop the request.
+     *
+     * @param objects Service and object path pairs for discovered responders
+     * @param ec Error code from the DebugToken.Action subtree lookup
+     * @param subtree Objects exposing DebugToken.Action
+     */
+    void filterDebugTokenResponders(
+        const std::vector<std::tuple<std::string, std::string>>& objects,
+        const boost::system::error_code& ec,
+        const dbus::utility::MapperGetSubTreeResponse& subtree)
+    {
+        if (ec && !isObjectMapperNotFound(ec))
+        {
+            BMCWEB_LOG_ERROR("Failed to enumerate debug token objects: {}", ec);
+            return;
+        }
+        // Platforms without debug token action objects use all responders.
+        if (ec || subtree.empty())
+        {
+            run(objects);
+            return;
+        }
+
+        // Filter out SPDM responders that do not have corresponding
+        // DebugToken.Action objects
+        std::unordered_set<std::string> debugTokenObjectNames;
+        for (const auto& [path, services] : subtree)
+        {
+            debugTokenObjectNames.insert(
+                sdbusplus::object_path(path).filename());
+        }
+        std::vector<std::tuple<std::string, std::string>> supportedResponders;
+        supportedResponders.reserve(objects.size());
+        for (const auto& [service, path] : objects)
+        {
+            const std::string spdmResponderName =
+                sdbusplus::object_path(path).filename();
+            if (!debugTokenObjectNames.contains(spdmResponderName))
+            {
+                task->messages.emplace_back(
+                    messages::debugTokenUnsupported(spdmResponderName));
+                continue;
+            }
+            supportedResponders.emplace_back(service, path);
+        }
+        run(supportedResponders);
     }
 
     /**

@@ -293,6 +293,12 @@ inline void resultHandler(const std::string& requestType,
                           const std::shared_ptr<task::TaskData>& task,
                           const std::string& result)
 {
+    if (result.empty() && debug_token::stringToTokenType(requestType) ==
+                              debug_token::TokenType::DebugTokenRequest)
+    {
+        debug_token::finishTask(task);
+        return;
+    }
     debugTokenData.emplace_back(requestType, result);
     std::string path = std::format(
         "/redfish/v1/Systems/{}/LogServices/DebugTokenService/Entries/{}/attachment",
