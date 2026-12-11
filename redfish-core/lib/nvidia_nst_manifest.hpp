@@ -18,18 +18,23 @@
  *  - one D-Bus object per registered device, published by the producer
  *    that owns the device (nsmd, pldmd) on its own service, interface
  *    com.nvidia.Telemetry.Nst.Device: SchemaId, DeviceUUIDv8, DeviceId,
- *    SensorIds, Knobs. The objects are found by interface through the
- *    object mapper, any service, any path; the objects of all producers
- *    form one device list. No service name and no object path lives here.
+ *    SensorIds, SensorPeriods, Knobs. The objects are found by interface
+ *    through the object mapper, any service, any path; the objects of all
+ *    producers form one device list. No service name and no object path
+ *    lives here.
  *  - the static sensor manifest the schema database build installs with
  *    the image (staticManifestPath: SensorTypes and, per schema id, the
  *    DeviceSchema and the sensor rows), which supplies the names, types
- *    and periods. A missing file gives sensor ids without names and a
- *    warning in the log.
+ *    and default periods. A missing file gives sensor ids without names
+ *    and a warning in the log.
+ * The period of a sensor is the one its producer states in SensorPeriods
+ * (how often it updates the sensor); the period of the static manifest is
+ * served for a sensor whose producer states none.
  * No producer serializes JSON; this layer joins the ids to the catalog
- * rows. The ETag is bmcweb's hash of the body, so it changes exactly when
- * a device, sensor or knob appears or disappears, not when streaming is
- * switched on or off.
+ * rows. The ETag is bmcweb's hash of the body, so it changes when a
+ * device, sensor or knob appears or disappears or when a producer states
+ * a different period for a sensor, not when streaming is switched on or
+ * off.
  *
  * The response shape is built in two functions only, composeSensorManifest
  * and composeKnobManifest, and follows the example bodies of release 1.5.1
@@ -89,6 +94,11 @@ constexpr uint32_t knobIndexOmitted = 0xFFFFFFFFU;
  *  the specification's KnobType enumeration, and the locator index. */
 using KnobTuple = std::tuple<std::string, uint32_t>;
 
+/** One stated period as the Device interface carries it: the sensor id and
+ *  how often the producer updates that sensor, in milliseconds. 0 means
+ *  the producer states no period for the sensor. */
+using PeriodTuple = std::tuple<int32_t, uint32_t>;
+
 enum class Kind
 {
     Sensor,
@@ -120,6 +130,7 @@ struct DeviceInfo
     std::string uuid;     // DeviceUUIDv8
     std::string deviceId; // DeviceId
     std::vector<int32_t> sensorIds;
+    std::vector<PeriodTuple> sensorPeriods;
     std::vector<KnobTuple> knobs;
 };
 
@@ -214,13 +225,16 @@ inline int64_t periodOf(const nlohmann::json& sensorRow)
  *  - Devices: one entry per DeviceUUIDv8, as {Id, SchemaId, Sensors},
  *    ordered by Id; Sensors holds the rows its SensorIds select, as
  *    {SensorId, SensorTypeId, Periodms, Name, Enabled}, ordered by
- *    SensorId.
+ *    SensorId. Periodms is the period the producer states for the sensor
+ *    in SensorPeriods; when it states none (no entry, or 0), the period of
+ *    the static manifest row.
  * An id the static manifest does not know is listed with the id only, so a
  * mismatch shows rather than hides. Objects that carry the same
  * DeviceUUIDv8 form one entry with the sensors of all of them, a sensor
  * id several of them list once. The order of the devices passed in does
  * not change the result, except that of several objects with one
- * DeviceUUIDv8 the first names the SchemaId.
+ * DeviceUUIDv8 the first names the SchemaId and, for a sensor several of
+ * them state a period for, the first stated period is served.
  */
 inline void composeSensorManifest(const nlohmann::json& staticManifest,
                                   const std::vector<DeviceInfo>& devices,
@@ -262,6 +276,7 @@ inline void composeSensorManifest(const nlohmann::json& staticManifest,
     {
         uint32_t schemaId = 0;
         std::vector<int32_t> sensorIds;
+        std::map<int32_t, uint32_t> periods; // stated, never 0
     };
     std::map<std::string, Entry> byUuid;
     std::set<uint32_t> schemaIds;
@@ -275,6 +290,13 @@ inline void composeSensorManifest(const nlohmann::json& staticManifest,
         }
         it->second.sensorIds.insert(it->second.sensorIds.end(),
                                     d.sensorIds.begin(), d.sensorIds.end());
+        for (const auto& [id, periodMs] : d.sensorPeriods)
+        {
+            if (periodMs != 0)
+            {
+                it->second.periods.try_emplace(id, periodMs);
+            }
+        }
     }
 
     out["DeviceSchemas"] = nlohmann::json::array();
@@ -340,7 +362,10 @@ inline void composeSensorManifest(const nlohmann::json& staticManifest,
             {
                 row["Name"] = textOf(*r, "Name");
                 row["SensorTypeId"] = textOf(*r, "SensorTypeId");
-                row["Periodms"] = periodOf(*r);
+                const auto stated = entry.periods.find(id);
+                row["Periodms"] = stated != entry.periods.end()
+                                      ? int64_t{stated->second}
+                                      : periodOf(*r);
             }
             dev["Sensors"].push_back(std::move(row));
         }
@@ -431,10 +456,11 @@ inline bool valueAs(const dbus::utility::DbusVariantType& value, T& out)
 }
 
 /** Fill a DeviceInfo from the GetAll of its Device interface. Only
- *  SchemaId, DeviceUUIDv8, DeviceId, SensorIds and Knobs are read; any
- *  other property is ignored, and a missing one leaves the default. False
- *  when one of the five is there with another type than the interface
- *  defines. */
+ *  SchemaId, DeviceUUIDv8, DeviceId, SensorIds, SensorPeriods and Knobs
+ *  are read; any other property is ignored, and a missing one leaves the
+ *  default (a producer that publishes no SensorPeriods states no period).
+ *  False when one of the six is there with another type than the
+ *  interface defines. */
 inline bool unpackDevice(const dbus::utility::DBusPropertiesMap& properties,
                          DeviceInfo& d)
 {
@@ -456,6 +482,10 @@ inline bool unpackDevice(const dbus::utility::DBusPropertiesMap& properties,
         else if (name == "SensorIds")
         {
             ok = valueAs(value, d.sensorIds) && ok;
+        }
+        else if (name == "SensorPeriods")
+        {
+            ok = valueAs(value, d.sensorPeriods) && ok;
         }
         else if (name == "Knobs")
         {

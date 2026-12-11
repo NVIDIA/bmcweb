@@ -528,6 +528,7 @@ from two sources (`namespace nvidia_nst_manifest`):
 | `DeviceUUIDv8`                             | `s`     | `Devices[].Id`; `Knobs[].DeviceUUIDv8`; sort key                     |
 | `DeviceId`                                 | `s`     | `Knobs[].DeviceId`                                                   |
 | `SensorIds`                                | `ai`    | the rows of `Devices[].Sensors`                                      |
+| `SensorPeriods`                            | `a(iu)` | `Periodms` of a row: sensor id and the period its producer states    |
 | `Knobs`                                    | `a(su)` | one `Knobs[]` entry per element: knob type and locator index         |
 
 The bodies follow the example bodies of release 1.5.1 of the specification.
@@ -546,8 +547,13 @@ The bodies follow the example bodies of release 1.5.1 of the specification.
   `SensorTypeId`, `Periodms`, `Name`, `Enabled`. An id missing from the file is
   listed with `SensorId` and `Enabled` only, so a mismatch shows. `Enabled` is
   always true: a producer lists the sensors it streams now. `Periodms` is the
-  integer of the file from 0 to the largest signed 64-bit value; a missing,
-  negative or larger value, or another type, is served as 0 (`periodOf`).
+  period the producer states for the sensor in `SensorPeriods`, in milliseconds:
+  how often it updates that sensor. When the producer states none (no
+  `SensorPeriods` property, no entry for the sensor, or an entry with 0),
+  `Periodms` is the default of the file: its integer from 0 to the largest
+  signed 64-bit value; a missing, negative or larger value, or another type, is
+  served as 0 (`periodOf`). Of several objects with one `DeviceUUIDv8` that
+  state a period for the same sensor, the first stated period is served.
 
 `KnobManifest` (`composeKnobManifest`) carries `Knobs`, one entry per announced
 knob with `Type`, `DeviceUUIDv8`, `DeviceId` and `Index`. `Type` is the string
@@ -582,7 +588,7 @@ error: the mapper's own not-found answer or an empty subtree
 (`afterDeviceSubTree`, through `getSubTreeReportNotFound`). Any other failure of
 the lookup is 500, an sd-bus EIO included, so a mapper failure is never served
 as an empty manifest. A failed `GetAll` on any device object is 500, and so is
-one of the five properties served with another type than the interface defines
+one of the six properties served with another type than the interface defines
 (`afterDeviceProperties`, `unpackDevice`); a property that is absent keeps its
 default. No producer serializes JSON, and the views add no D-Bus interface;
 `DbusVariantType` gains the two alternatives the `Device` properties need (`ai`,
@@ -690,7 +696,7 @@ settings objects for it.
 | on a producer a `TelemetryEndpoint` write also writes the actuation object's `Port` and `Address` to the same host and port (`Transport` untouched); a clear empties both; the telemetry policy alone is checked; the lock covers the pair                                                                                                                                                                | `NvidiaNstPlan.ProducerTelemetryEndpointMovesTheActuationObject`                                                                                               |
 | the lock applies to `ActuationEndpoint` (same value, clear, switching off in the same PATCH); full write order telemetry `Transport`, `Port`, `Address`, actuation `Transport`, `Port`, `Address`, actuation `Enabled`, telemetry `Enabled`                                                                                                                                                               | `NvidiaNstPlan.ActuationEndpointLockedWhileASwitchIsOn`, `ActuationOnWithTelemetryNotQuicIsRefused`                                                            |
 | manifest rows joined from ids; an unknown id listed with the id only; no member outside the specification; a device schema member without a value is left out; every array in a fixed order whatever the order of the devices; empty inputs; a missing static manifest serves ids only; the knob type string is served unchanged; `Index` left out for a locator without an index                         | `NvidiaNstManifestCompose.*`, `NvidiaNstManifestStatic.AbsentFileIsAnEmptyObject` (`nvidia_nst_manifest_test.cpp`)                                             |
-| device objects of every service and path form one list, one entry per owner; the five `Device` properties are unpacked by name and type; the bodies do not depend on service, path or answer order                                                                                                                                                                                                        | `NvidiaNstManifestCollect.*` (`nvidia_nst_manifest_test.cpp`)                                                                                                  |
+| device objects of every service and path form one list, one entry per owner; the six `Device` properties are unpacked by name and type; the bodies do not depend on service, path or answer order                                                                                                                                                                                                         | `NvidiaNstManifestCollect.*` (`nvidia_nst_manifest_test.cpp`)                                                                                                  |
 | the lookup: the mapper's not-found and an answer without an object are an empty view; any other lookup failure (EIO, EACCES, EHOSTUNREACH, ETIMEDOUT) is 500 without a view; a `Device` property of another type and a failed `GetAll` are 500, also after a well-formed reply of another object; properties of the defined types are served                                                              | `NvidiaNstManifestLookup.*` (`nvidia_nst_manifest_test.cpp`)                                                                                                   |
 | a schema the file does not know is the `Id` alone; a period outside 0 to the largest signed 64-bit value is served as 0; the knobs of one device in several objects are one order; an object without a `DeviceUUIDv8` is left out of both views                                                                                                                                                           | the `NvidiaNstManifestCompose` and `NvidiaNstManifestCollect` cases named after these rules (`nvidia_nst_manifest_test.cpp`)                                   |
 | the NST resource is `NvidiaNST.v1_1_0` and links `SensorManifest` and `KnobManifest` of its own Manager; without the NST telemetry settings object both views are 404, another failure of that lookup is 500; a PATCH of either link is `PropertyNotWritable`                                                                                                                                             | `NvidiaNstRender.LinksTheManifestViews`, `NvidiaNstManifestGet.*`, `NvidiaNstPatch.ManifestLinksAreKnownReadOnlyProperties`                                    |

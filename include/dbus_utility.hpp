@@ -77,7 +77,8 @@ using DbusVariantType = std::variant<
     std::tuple<uint32_t, uint32_t>,
     std::vector<int32_t>,
     std::vector<std::tuple<std::string, uint32_t>>,
-    std::vector<std::pair<std::string, std::string>>
+    std::vector<std::pair<std::string, std::string>>,
+    std::vector<std::tuple<int32_t, uint32_t>>
 >;
 
 // clang-format on

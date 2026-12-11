@@ -344,6 +344,77 @@ TEST(NvidiaNstManifestCompose, PeriodOutsideTheRangeIsServedLikeAMissingOne)
     }
 }
 
+TEST(NvidiaNstManifestCompose, StatedPeriodIsServedInPlaceOfTheCatalogOne)
+{
+    // the catalog row of sensor 1 says 150 ms; the producer polls it at 999
+    DeviceInfo gpu = gpuDevice();
+    gpu.sensorPeriods = {{1, 999U}};
+    nlohmann::json out;
+    composeSensorManifest(staticManifest(), {gpu}, out);
+    const nlohmann::json& row = out["Devices"][0]["Sensors"][0];
+    EXPECT_EQ(row["SensorId"], 1);
+    EXPECT_EQ(row["Periodms"], 999);
+    EXPECT_TRUE(row["Periodms"].is_number_integer());
+    // the largest value the property can carry is served as it is
+    gpu.sensorPeriods = {{1, 4294967295U}};
+    composeSensorManifest(staticManifest(), {gpu}, out);
+    EXPECT_EQ(out["Devices"][0]["Sensors"][0]["Periodms"], 4294967295LL);
+}
+
+TEST(NvidiaNstManifestCompose, SensorWithNoStatedPeriodKeepsTheCatalogOne)
+{
+    // no SensorPeriods at all (a producer older than the property)
+    nlohmann::json out;
+    composeSensorManifest(staticManifest(), {gpuDevice()}, out);
+    EXPECT_EQ(out["Devices"][0]["Sensors"][0]["Periodms"], 150);
+    // an entry with period 0 states nothing; neither does an entry for
+    // another sensor, nor one for a sensor the device does not list
+    DeviceInfo gpu = gpuDevice();
+    gpu.sensorPeriods = {{1, 0U}, {2, 40U}};
+    composeSensorManifest(staticManifest(), {gpu}, out);
+    ASSERT_EQ(out["Devices"][0]["Sensors"].size(), 1U);
+    EXPECT_EQ(out["Devices"][0]["Sensors"][0]["Periodms"], 150);
+}
+
+TEST(NvidiaNstManifestCompose, StatedPeriodDoesNotNameASensorTheFileLacks)
+{
+    // an id missing from the file stays SensorId and Enabled only
+    DeviceInfo gpu = gpuDevice();
+    gpu.sensorIds = {99};
+    gpu.sensorPeriods = {{99, 30000U}};
+    nlohmann::json out;
+    composeSensorManifest(staticManifest(), {gpu}, out);
+    const nlohmann::json& row = out["Devices"][0]["Sensors"][0];
+    EXPECT_EQ(row["SensorId"], 99);
+    EXPECT_FALSE(row.contains("Periodms"));
+}
+
+TEST(NvidiaNstManifestCompose, PeriodsOfOneDeviceInSeveralObjects)
+{
+    // two objects of one DeviceUUIDv8: each states its own sensors; for a
+    // sensor both state, the first stated period is served, and a 0 of
+    // the first does not hide the period of the second
+    nlohmann::json manifest = nlohmann::json::parse(R"({
+      "Schemas": {"1": {"Sensors": {
+          "1": {"Name": "a", "Periodms": 150},
+          "2": {"Name": "b", "Periodms": 150},
+          "3": {"Name": "c", "Periodms": 150}}}}})");
+    DeviceInfo first = gpuDevice();
+    first.sensorIds = {1, 2};
+    first.sensorPeriods = {{1, 100U}, {2, 0U}};
+    DeviceInfo second = gpuDevice();
+    second.sensorIds = {2, 3};
+    second.sensorPeriods = {{1, 700U}, {2, 249U}, {3, 30000U}};
+    nlohmann::json out;
+    composeSensorManifest(manifest, {first, second}, out);
+    ASSERT_EQ(out["Devices"].size(), 1U);
+    const nlohmann::json& sensors = out["Devices"][0]["Sensors"];
+    ASSERT_EQ(sensors.size(), 3U);
+    EXPECT_EQ(sensors[0]["Periodms"], 100);
+    EXPECT_EQ(sensors[1]["Periodms"], 249);
+    EXPECT_EQ(sensors[2]["Periodms"], 30000);
+}
+
 TEST(NvidiaNstManifestCompose, KnobTypeFromTheProducerIsServedUnchanged)
 {
     // whatever string a producer publishes is the Type; nothing here maps
@@ -462,13 +533,14 @@ TEST(NvidiaNstManifestCollect, ObjectsOfEveryServiceAndPathFormOneList)
     EXPECT_TRUE(deviceObjectsOf({}).empty());
 }
 
-TEST(NvidiaNstManifestCollect, UnpackReadsTheFiveDeviceProperties)
+TEST(NvidiaNstManifestCollect, UnpackReadsTheSixDeviceProperties)
 {
     const dbus::utility::DBusPropertiesMap properties = {
         {"SchemaId", uint32_t{1}},
         {"DeviceUUIDv8", std::string("0192-gpu")},
         {"DeviceId", std::string("hw-gpu")},
         {"SensorIds", std::vector<int32_t>{1, 2}},
+        {"SensorPeriods", std::vector<PeriodTuple>{{1, 150U}, {2, 30000U}}},
         {"Knobs", std::vector<KnobTuple>{{"GPUPower", knobIndexOmitted}}},
         // a property the interface does not define is ignored
         {"Other", std::string("x")},
@@ -479,6 +551,8 @@ TEST(NvidiaNstManifestCollect, UnpackReadsTheFiveDeviceProperties)
     EXPECT_EQ(d.uuid, "0192-gpu");
     EXPECT_EQ(d.deviceId, "hw-gpu");
     EXPECT_EQ(d.sensorIds, (std::vector<int32_t>{1, 2}));
+    EXPECT_EQ(d.sensorPeriods,
+              (std::vector<PeriodTuple>{{1, 150U}, {2, 30000U}}));
     ASSERT_EQ(d.knobs.size(), 1U);
     EXPECT_EQ(std::get<0>(d.knobs[0]), "GPUPower");
     EXPECT_EQ(std::get<1>(d.knobs[0]), knobIndexOmitted);
@@ -491,6 +565,7 @@ TEST(NvidiaNstManifestCollect, UnpackRefusesOtherTypes)
         {"DeviceUUIDv8", uint32_t{7}},
         {"DeviceId", uint32_t{7}},
         {"SensorIds", std::vector<uint32_t>{1}},
+        {"SensorPeriods", std::vector<int32_t>{1}},
         {"Knobs", std::vector<std::string>{"GPUPower"}},
     };
     DeviceInfo d;
@@ -499,14 +574,16 @@ TEST(NvidiaNstManifestCollect, UnpackRefusesOtherTypes)
     EXPECT_TRUE(d.uuid.empty());
     EXPECT_TRUE(d.deviceId.empty());
     EXPECT_TRUE(d.sensorIds.empty());
+    EXPECT_TRUE(d.sensorPeriods.empty());
     EXPECT_TRUE(d.knobs.empty());
 
-    // one property of another type is enough, whichever of the five it is
+    // one property of another type is enough, whichever of the six it is
     const std::vector<dbus::utility::DBusPropertiesMap> single = {
         {{"SchemaId", std::string("1")}},
         {{"DeviceUUIDv8", uint32_t{7}}},
         {{"DeviceId", uint32_t{7}}},
         {{"SensorIds", std::vector<uint32_t>{1}}},
+        {{"SensorPeriods", std::vector<KnobTuple>{{"GPUPower", 1U}}}},
         {{"Knobs", std::vector<std::string>{"GPUPower"}}},
     };
     for (const dbus::utility::DBusPropertiesMap& wrong : single)
