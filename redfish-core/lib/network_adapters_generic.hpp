@@ -2167,7 +2167,7 @@ inline void getPortMetricsData(
                             return;
                         }
                         asyncResp->res.jsonValue["PCIeErrors"][propertyName] =
-                            nvidia::nsm_utils::tryConvertToInt64(*value);
+                            ::nvidia::nsm_utils::tryConvertToInt64(*value);
                     }
                 }
             }

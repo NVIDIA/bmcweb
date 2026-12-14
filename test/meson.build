@@ -68,6 +68,7 @@ srcfiles_unittest = files(
     'redfish-core/lib/manager_diagnostic_data_test.cpp',
     'redfish-core/lib/metadata_test.cpp',
     'redfish-core/lib/nvidia_certificate_service_test.cpp',
+    'redfish-core/lib/nvidia_component_integrity_test.cpp',
     'redfish-core/lib/nvidia_eventlog_service_patch_test.cpp',
     'redfish-core/lib/nvidia_fabric_config_update_test.cpp',
     'redfish-core/lib/nvidia_leak_detector_test.cpp',

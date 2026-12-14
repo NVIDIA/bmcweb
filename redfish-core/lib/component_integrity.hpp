@@ -20,6 +20,7 @@
 #include <app.hpp>
 #include <dbus_utility.hpp>
 #include <error_messages.hpp>
+#include <nvidia_component_integrity_common.hpp>
 #include <openbmc_dbus_rest.hpp>
 #include <ossl_random.hpp>
 #include <registries/privilege_registry.hpp>
@@ -662,6 +663,46 @@ inline void handleSPDMGETSignedMeasurement(
         *indices, static_cast<uint32_t>(0));
 }
 
+inline void afterFindSpdmResponder(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, const std::string& id,
+    const boost::system::error_code& readEc,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (isObjectMapperNotFound(ec) || (!ec && object.empty()))
+    {
+        // Not an SPDM responder: hand over to the common code.
+        nvidia::handleCommonComponentIntegrityGet(asyncResp, id);
+        return;
+    }
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("SPDM responder lookup for {} failed: {}", id, ec);
+    }
+    else
+    {
+        BMCWEB_LOG_ERROR("SPDM responder {} could not be read: {}", id, readEc);
+    }
+    messages::internalError(asyncResp->res);
+}
+
+/**
+ * @brief The SPDM lookup ended with an I/O error: ObjectMapper has no SPDM
+ * objects at all (a platform without SPDM, or spdmd not started yet), or the
+ * read of a responder failed. Hand over only when the Id is not an SPDM
+ * responder.
+ */
+inline void handleSpdmLookupIoError(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, const std::string& id,
+    const std::string& objectPath, const boost::system::error_code& readEc)
+{
+    static constexpr std::array<std::string_view, 1> interfaces = {
+        spdmResponderIntf};
+    dbus::utility::getDbusObjectReportNotFound(
+        objectPath, interfaces,
+        std::bind_front(afterFindSpdmResponder, asyncResp, id, readEc));
+}
+
 inline void requestRoutesComponentIntegrity(App& app)
 {
     BMCWEB_ROUTE(app, "/redfish/v1/ComponentIntegrity/")
@@ -679,6 +720,7 @@ inline void requestRoutesComponentIntegrity(App& app)
             asyncResp->res.jsonValue["@odata.type"] =
                 "#ComponentIntegrityCollection.ComponentIntegrityCollection";
             asyncResp->res.jsonValue["Name"] = "ComponentIntegrity Collection";
+            nvidia::appendCommonComponentIntegrityMembers(asyncResp);
 
             const std::array<const char*, 1> interface = {
                 "xyz.openbmc_project.SPDM.Responder"};
@@ -761,10 +803,19 @@ inline void requestRoutesComponentIntegrity(App& app)
                                                             error_code ec) {
                 if (ec)
                 {
-                    if (ec.value() == EBADR)
+                    if (ec == boost::system::errc::io_error)
                     {
-                        messages::resourceNotFound(asyncResp->res,
-                                                   "ComponentIntegrity", id);
+                        handleSpdmLookupIoError(asyncResp, id, objectPath, ec);
+                    }
+                    else if (ec.value() == EBADR ||
+                             ec == boost::system::errc::make_error_code(
+                                       boost::system::errc::
+                                           no_such_file_or_directory))
+                    {
+                        // Not an SPDM responder: hand over to the common
+                        // code for other ComponentIntegrity objects (TPM).
+                        nvidia::handleCommonComponentIntegrityGet(asyncResp,
+                                                                  id);
                     }
                     else
                     {
@@ -773,6 +824,8 @@ inline void requestRoutesComponentIntegrity(App& app)
                     return;
                 }
 
+                asyncResp->res.setHeader(boost::beast::http::field::allow,
+                                         "GET");
                 asyncResp->res.jsonValue = {
                     {"@odata.type",
                      "#ComponentIntegrity.v1_0_0.ComponentIntegrity"},
@@ -831,6 +884,11 @@ inline void requestRoutesComponentIntegrity(App& app)
                     });
             });
         });
+
+    BMCWEB_ROUTE(app, "/redfish/v1/ComponentIntegrity/<str>/")
+        .privileges(redfish::privileges::patchComponentIntegrity)
+        .methods(boost::beast::http::verb::patch)(std::bind_front(
+            nvidia::handleComponentIntegrityPatch, std::ref(app)));
 
     BMCWEB_ROUTE(app, "/redfish/v1/ComponentIntegrity/<str>/"
                       "Actions/ComponentIntegrity.SPDMGetSignedMeasurements/")

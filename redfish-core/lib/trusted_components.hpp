@@ -19,8 +19,10 @@
 
 #include "bmcweb_config.h"
 
+#include "http/parsing.hpp"
 #include "nvidia_dbus_utility.hpp"
 #include "nvidia_trusted_component_oem.hpp"
+#include "nvidia_trusted_components.hpp"
 #include "utils/certificate_utils.hpp"
 
 #include <app.hpp>
@@ -844,12 +846,14 @@ inline void handleTpmComponentGet(
                                 .append(componentID);
                         asyncResp->res.jsonValue["Id"] = componentID;
                         asyncResp->res.jsonValue["Name"] = componentID;
-                        asyncResp->res.jsonValue["TrustedComponentType"] =
-                            "Discrete";
+                        nvidia::addTpmComponentProperties(asyncResp, chassisID,
+                                                          componentID);
                         for (const auto& [service, interfaces] : services)
                         {
                             for (const auto& interface : interfaces)
                             {
+                                nvidia::getTpmInterfaceProperties(
+                                    asyncResp, service, path, interface);
                                 if (interface ==
                                         "xyz.openbmc_project.Inventory.Decorator.Asset" ||
                                     interface ==
@@ -1219,6 +1223,125 @@ inline void isComponentEnabled(
 }
 
 /**
+ * @brief POST to the certificate collection of a trusted component.
+ * Only TPM certificates are installable; SPDM certificates are read from the
+ * device.
+ */
+inline void handleTrustedComponentCertificatesCollectionPost(
+    crow::App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& chassisID, const std::string& componentID)
+{
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+
+    // Parse the body now, while the request is in scope, but report a bad
+    // body only for a TPM: SPDM certificates return 405 for any body. Same
+    // body format as getCertificateFromReqBody, whose extra internalError
+    // would turn a client error into a 500.
+    crow::Response parseResponse;
+    std::string certificate;
+    nlohmann::json reqJson;
+    if (parseRequestAsJson(req, reqJson) != JsonParseResult::Success)
+    {
+        // Not JSON: the body is the PEM certificate.
+        certificate = req.body();
+    }
+    else
+    {
+        std::optional<std::string> certificateType;
+        if (!json_util::readJsonPatch(req, parseResponse, "CertificateString",
+                                      certificate, "CertificateType",
+                                      certificateType))
+        {
+            certificate.clear();
+        }
+        else if (certificateType && *certificateType != "PEM")
+        {
+            messages::propertyValueNotInList(parseResponse, *certificateType,
+                                             "CertificateType");
+            certificate.clear();
+        }
+    }
+    const boost::beast::http::status parseStatus = parseResponse.result();
+    nlohmann::json parseError = parseResponse.jsonValue;
+
+    getChassisAssociatedEndpoint(
+        chassisID, [asyncResp, chassisID, componentID, certificate, parseStatus,
+                    parseError](const std::string& /*endpoint*/, bool exists,
+                                const std::optional<std::string>& chassisPath) {
+            if (!chassisPath)
+            {
+                messages::resourceNotFound(asyncResp->res, "Chassis",
+                                           chassisID);
+                return;
+            }
+            if (exists)
+            {
+                // SPDM certificates are read from the device: 405 for any
+                // body, as before TPM support.
+                asyncResp->res.setHeader(boost::beast::http::field::allow,
+                                         "GET");
+                messages::operationNotAllowed(asyncResp->res);
+                return;
+            }
+            if (certificate.empty())
+            {
+                if (parseStatus != boost::beast::http::status::ok)
+                {
+                    asyncResp->res.result(parseStatus);
+                    asyncResp->res.jsonValue = parseError;
+                    return;
+                }
+                messages::unrecognizedRequestBody(asyncResp->res);
+                return;
+            }
+            nvidia::handleTpmCertificatePost(asyncResp, chassisID, componentID,
+                                             certificate, *chassisPath);
+        });
+}
+
+/**
+ * @brief DELETE of a trusted component certificate. Only TPM certificates
+ * are deletable.
+ */
+inline void handleTrustedComponentCertificateDelete(
+    crow::App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& chassisID, const std::string& componentID,
+    const std::string& certificateID)
+{
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+
+    getChassisAssociatedEndpoint(
+        chassisID,
+        [asyncResp, chassisID, componentID,
+         certificateID](const std::string& /*endpoint*/, bool exists,
+                        const std::optional<std::string>& chassisPath) {
+            if (!chassisPath)
+            {
+                messages::resourceNotFound(asyncResp->res, "Chassis",
+                                           chassisID);
+                return;
+            }
+            if (exists)
+            {
+                asyncResp->res.setHeader(boost::beast::http::field::allow,
+                                         "GET");
+                messages::resourceCannotBeDeleted(asyncResp->res);
+                return;
+            }
+            nvidia::handleTpmCertificateDelete(asyncResp, componentID,
+                                               certificateID, *chassisPath);
+        });
+}
+
+/**
  * @brief Handles GET request for a trusted component's certificate
  *
  * This function processes requests to retrieve certificate information for a
@@ -1246,14 +1369,6 @@ inline void handleTrustedComponentCertificateGet(
         return;
     }
 
-    if (certificateID != "CertChain")
-    {
-        BMCWEB_LOG_DEBUG("Not a valid Certificate ID");
-        messages::resourceNotFound(asyncResp->res, "Certificate",
-                                   certificateID);
-        return;
-    }
-
     getChassisAssociatedEndpoint(
         chassisID,
         [asyncResp, chassisID, componentID, certificateID,
@@ -1267,8 +1382,17 @@ inline void handleTrustedComponentCertificateGet(
             }
             if (!exists)
             {
-                messages::resourceNotFound(asyncResp->res, "TrustedComponent",
-                                           componentID);
+                nvidia::handleTpmCertificateGet(asyncResp, chassisID,
+                                                componentID, certificateID,
+                                                *chassisPath);
+                return;
+            }
+            asyncResp->res.setHeader(boost::beast::http::field::allow, "GET");
+            if (certificateID != "CertChain")
+            {
+                BMCWEB_LOG_DEBUG("Not a valid Certificate ID");
+                messages::resourceNotFound(asyncResp->res, "Certificate",
+                                           certificateID);
                 return;
             }
             if (!validateComponentID(componentID, endpoint, asyncResp))
@@ -1338,10 +1462,11 @@ inline void handleTrustedComponentCertificatesCollectionGet(
         }
         if (!exists)
         {
-            messages::resourceNotFound(asyncResp->res, "TrustedComponent",
-                                       componentID);
+            nvidia::handleTpmCertificatesCollectionGet(
+                asyncResp, chassisID, componentID, *chassisPath);
             return;
         }
+        asyncResp->res.setHeader(boost::beast::http::field::allow, "GET");
         if (!validateComponentID(componentID, endpoint, asyncResp))
         {
             return;
@@ -1499,6 +1624,19 @@ inline void requestRoutesTrustedComponents(App& app)
         .privileges(redfish::privileges::getCertificateCollection)
         .methods(boost::beast::http::verb::get)(std::bind_front(
             handleTrustedComponentCertificatesCollectionGet, std::ref(app)));
+
+    BMCWEB_ROUTE(
+        app, "/redfish/v1/Chassis/<str>/TrustedComponents/<str>/Certificates/")
+        .privileges(redfish::privileges::postCertificateCollection)
+        .methods(boost::beast::http::verb::post)(std::bind_front(
+            handleTrustedComponentCertificatesCollectionPost, std::ref(app)));
+
+    BMCWEB_ROUTE(
+        app,
+        "/redfish/v1/Chassis/<str>/TrustedComponents/<str>/Certificates/<str>/")
+        .privileges(redfish::privileges::deleteCertificate)
+        .methods(boost::beast::http::verb::delete_)(std::bind_front(
+            handleTrustedComponentCertificateDelete, std::ref(app)));
 }
 
 } // namespace redfish
