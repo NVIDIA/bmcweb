@@ -67,6 +67,10 @@ struct AttestedWipeSupport
     bool key = false;
     // com.nvidia.BF.AttestedWipe: AttestedWipe and RetrieveFlashLog.
     bool wipe = false;
+    // FactoryResetManager is not ready. It has no bus owner, or it owns its
+    // name and the mapper has not introspected the factory-reset object.
+    // key and wipe are false.
+    bool serviceUnavailable = false;
 };
 
 /**
@@ -98,10 +102,119 @@ inline AttestedWipeSupport parseAttestedWipeSupport(
 }
 
 /**
+ * @brief Reads an unfiltered GetObject reply for the factory-reset object.
+ *
+ * An error or an empty reply means the mapper has not introspected the object
+ * yet, so FactoryResetManager is still starting. A reply that names the object
+ * is parsed. Missing attested-wipe interfaces means this platform has no
+ * attested wipe.
+ *
+ * @param ec The mapper error, or success.
+ * @param object The unfiltered GetObject reply.
+ *
+ * @return Support for the interfaces present, or serviceUnavailable when the
+ * mapper has not seen the object.
+ */
+inline AttestedWipeSupport attestedWipeSupportFromUnfilteredObject(
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec || object.empty())
+    {
+        BMCWEB_LOG_DEBUG("Mapper has not introspected {} yet: {}",
+                         factoryResetObject, ec ? ec.message() : "empty reply");
+        AttestedWipeSupport support;
+        support.serviceUnavailable = true;
+        return support;
+    }
+    return parseAttestedWipeSupport(object);
+}
+
+/**
+ * @brief Asks the mapper for the factory-reset object with no interface filter.
+ *
+ * Used after NameHasOwner is true and the filtered lookup missed, to tell a
+ * service the mapper has not introspected yet from one that is up without
+ * attested wipe.
+ *
+ * @param callback Called with the resulting support.
+ *
+ * @return none.
+ */
+inline void getUnfilteredFactoryResetObject(
+    std::function<void(const AttestedWipeSupport&)> callback)
+{
+    constexpr std::array<std::string_view, 0> interfaces{};
+    dbus::utility::getDbusObject(
+        std::string(factoryResetObject), interfaces,
+        [callback = std::move(callback)](
+            const boost::system::error_code& ec,
+            const dbus::utility::MapperGetObject& object) {
+            callback(attestedWipeSupportFromUnfilteredObject(ec, object));
+        });
+}
+
+/**
+ * @brief Handles the NameHasOwner reply for FactoryResetManager.
+ *
+ * A failed lookup keeps the previous answer, no support. No owner sets
+ * serviceUnavailable. An owner starts an unfiltered mapper lookup.
+ *
+ * @param callback Called with the resulting support, or passed on.
+ * @param ownerEc The NameHasOwner error, or success.
+ * @param hasOwner True when FactoryResetManager owns its bus name.
+ *
+ * @return none.
+ */
+inline void onFactoryResetOwner(
+    std::function<void(const AttestedWipeSupport&)> callback,
+    const boost::system::error_code& ownerEc, bool hasOwner)
+{
+    // A failed owner lookup keeps the previous answer: no support.
+    if (ownerEc)
+    {
+        callback(AttestedWipeSupport{});
+        return;
+    }
+    if (!hasOwner)
+    {
+        AttestedWipeSupport support;
+        support.serviceUnavailable = true;
+        callback(support);
+        return;
+    }
+    getUnfilteredFactoryResetObject(std::move(callback));
+}
+
+/**
+ * @brief Asks the bus daemon whether FactoryResetManager has an owner.
+ *
+ * @param callback Called with the resulting support.
+ *
+ * @return none.
+ */
+inline void checkFactoryResetOwner(
+    std::function<void(const AttestedWipeSupport&)> callback)
+{
+    dbus::utility::async_method_call(
+        [callback = std::move(callback)](
+            const boost::system::error_code& ownerEc, bool hasOwner) mutable {
+            onFactoryResetOwner(std::move(callback), ownerEc, hasOwner);
+        },
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "NameHasOwner", std::string(factoryResetService));
+}
+
+/**
  * @brief Looks up the attested-wipe interfaces on the factory-reset object.
  *
- * A mapper error, including ResourceNotFound when neither interface is
- * registered, reports no support.
+ * The filtered mapper reply is used when it names the object. An error or an
+ * empty reply does not say whether FactoryResetManager is on the bus, so the
+ * bus daemon is asked. With no owner, serviceUnavailable is set. With an
+ * owner, an unfiltered GetObject separates a service the mapper has not
+ * introspected yet (serviceUnavailable) from one that is up without the
+ * attested-wipe interfaces (no support). A failed owner lookup reports no
+ * support.
  *
  * @param callback Called with the interfaces that are present.
  *
@@ -116,16 +229,45 @@ inline void getAttestedWipeSupport(
         std::string(factoryResetObject), interfaces,
         [callback = std::move(callback)](
             const boost::system::error_code& ec,
-            const dbus::utility::MapperGetObject& object) {
-            if (ec)
+            const dbus::utility::MapperGetObject& object) mutable {
+            if (!ec && !object.empty())
             {
-                BMCWEB_LOG_DEBUG("No attested-wipe interface on {}: {}",
-                                 factoryResetObject, ec.message());
-                callback(AttestedWipeSupport{});
+                callback(parseAttestedWipeSupport(object));
                 return;
             }
-            callback(parseAttestedWipeSupport(object));
+            BMCWEB_LOG_DEBUG("No attested-wipe interface on {}: {}",
+                             factoryResetObject,
+                             ec ? ec.message() : "empty reply");
+            checkFactoryResetOwner(std::move(callback));
         });
+}
+
+/**
+ * @brief Answers an action the support check did not allow.
+ *
+ * serviceUnavailable means FactoryResetManager has not registered the
+ * factory-reset object yet, so the answer is a retryable 503.
+ * FactoryResetManager starts about 15 seconds after bmcweb. A service the
+ * mapper already knows, without the interface, stays ActionNotSupported.
+ *
+ * @param response The Redfish response to populate.
+ * @param support The result of getAttestedWipeSupport.
+ * @param actionName The OEM action name used in the Redfish error payload.
+ *
+ * @return none.
+ */
+inline void respondUnsupportedOrUnavailable(crow::Response& response,
+                                            const AttestedWipeSupport& support,
+                                            std::string_view actionName)
+{
+    if (support.serviceUnavailable)
+    {
+        BMCWEB_LOG_WARNING("{}: FactoryResetManager attested wipe is not ready",
+                           actionName);
+        messages::serviceTemporarilyUnavailable(response, "15");
+        return;
+    }
+    messages::actionNotSupported(response, actionName);
 }
 
 /**
@@ -349,6 +491,11 @@ inline void populateAttestedWipe(crow::Response& response,
 {
     if (!support.key && !support.wipe)
     {
+        if (support.serviceUnavailable)
+        {
+            respondUnsupportedOrUnavailable(response, support, "AttestedWipe");
+            return;
+        }
         messages::resourceNotFound(response, "NvidiaAttestedWipe",
                                    "AttestedWipe");
         return;
@@ -450,6 +597,12 @@ inline void populateAttestedWipeActionInfo(crow::Response& response,
 {
     if (!support.wipe)
     {
+        if (support.serviceUnavailable)
+        {
+            respondUnsupportedOrUnavailable(response, support,
+                                            "AttestedWipeActionInfo");
+            return;
+        }
         messages::resourceNotFound(response, "ActionInfo",
                                    "AttestedWipeActionInfo");
         return;
@@ -541,7 +694,8 @@ inline void handleGetWipeNonce(
     getAttestedWipeSupport([asyncResp](const AttestedWipeSupport& support) {
         if (!support.key)
         {
-            messages::actionNotSupported(asyncResp->res, "GetWipeNonce");
+            respondUnsupportedOrUnavailable(asyncResp->res, support,
+                                            "GetWipeNonce");
             return;
         }
         dbus::utility::async_method_call(
@@ -647,7 +801,8 @@ inline void handleEnrollWipeKey(
             const AttestedWipeSupport& support) {
             if (!support.key)
             {
-                messages::actionNotSupported(asyncResp->res, "EnrollWipeKey");
+                respondUnsupportedOrUnavailable(asyncResp->res, support,
+                                                "EnrollWipeKey");
                 return;
             }
             callEnrollWipeKey(asyncResp, publicKey, signature);
@@ -996,7 +1151,8 @@ inline void handleAttestedWipe(
                                const AttestedWipeSupport& support) {
         if (!support.wipe)
         {
-            messages::actionNotSupported(asyncResp->res, "AttestedWipe");
+            respondUnsupportedOrUnavailable(asyncResp->res, support,
+                                            "AttestedWipe");
             return;
         }
         // Install the progress match before AttestedWipe. A fast failure
@@ -1146,7 +1302,8 @@ inline void handleRetrieveFlashLog(
     getAttestedWipeSupport([asyncResp](const AttestedWipeSupport& support) {
         if (!support.wipe)
         {
-            messages::actionNotSupported(asyncResp->res, "RetrieveFlashLog");
+            respondUnsupportedOrUnavailable(asyncResp->res, support,
+                                            "RetrieveFlashLog");
             return;
         }
         dbus::utility::async_method_call(

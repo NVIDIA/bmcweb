@@ -95,6 +95,51 @@ TEST(AttestedWipeSupportTest, IgnoresInterfacesFromAnotherService)
     EXPECT_FALSE(support.wipe);
 }
 
+TEST(AttestedWipeSupportTest, UnfilteredMapperMissIsServiceUnavailable)
+{
+    const boost::system::error_code ec = boost::asio::error::not_found;
+    AttestedWipeSupport support =
+        attestedWipeSupportFromUnfilteredObject(ec, {});
+
+    EXPECT_TRUE(support.serviceUnavailable);
+    EXPECT_FALSE(support.key);
+    EXPECT_FALSE(support.wipe);
+}
+
+TEST(AttestedWipeSupportTest, EmptyUnfilteredMapperReplyIsServiceUnavailable)
+{
+    AttestedWipeSupport support =
+        attestedWipeSupportFromUnfilteredObject({}, {});
+
+    EXPECT_TRUE(support.serviceUnavailable);
+    EXPECT_FALSE(support.key);
+    EXPECT_FALSE(support.wipe);
+}
+
+TEST(AttestedWipeSupportTest, KnownObjectWithoutInterfacesIsNotUnavailable)
+{
+    const dbus::utility::MapperGetObject object = {
+        {std::string(factoryResetService), {"xyz.openbmc_project.State.BMC"}}};
+
+    AttestedWipeSupport support =
+        attestedWipeSupportFromUnfilteredObject({}, object);
+
+    EXPECT_FALSE(support.serviceUnavailable);
+    EXPECT_FALSE(support.key);
+    EXPECT_FALSE(support.wipe);
+}
+
+TEST(AttestedWipeSupportTest, KnownObjectKeepsAttestedWipeInterfaces)
+{
+    AttestedWipeSupport support = attestedWipeSupportFromUnfilteredObject(
+        {}, {{std::string(factoryResetService),
+              {std::string(attestedWipeInterface)}}});
+
+    EXPECT_FALSE(support.serviceUnavailable);
+    EXPECT_TRUE(support.wipe);
+    EXPECT_FALSE(support.key);
+}
+
 TEST(AttestedWipeResourceTest, KeyOnlyListsKeyActions)
 {
     crow::Response res;
@@ -160,6 +205,42 @@ TEST(AttestedWipeResourceTest, ActionInfoRequiresWipeInterface)
     populateAttestedWipeActionInfo(missing, "bmc",
                                    {.key = true, .wipe = false});
     EXPECT_EQ(missing.result(), boost::beast::http::status::not_found);
+}
+
+TEST(AttestedWipeSupportTest, MissingInterfaceIsActionNotSupported)
+{
+    crow::Response res;
+    respondUnsupportedOrUnavailable(res, {}, "RetrieveFlashLog");
+
+    EXPECT_EQ(res.result(), boost::beast::http::status::bad_request);
+    EXPECT_TRUE(res.getHeaderValue("Retry-After").empty());
+}
+
+TEST(AttestedWipeSupportTest, ServiceNotOnTheBusIsServiceUnavailable)
+{
+    crow::Response res;
+    respondUnsupportedOrUnavailable(
+        res, {.key = false, .wipe = false, .serviceUnavailable = true},
+        "RetrieveFlashLog");
+
+    EXPECT_EQ(res.result(), boost::beast::http::status::service_unavailable);
+    EXPECT_EQ(res.getHeaderValue("Retry-After"), "15");
+}
+
+TEST(AttestedWipeResourceTest, ServiceNotOnTheBusIsServiceUnavailable)
+{
+    crow::Response resource;
+    populateAttestedWipe(resource, "bmc", {.serviceUnavailable = true});
+    EXPECT_EQ(resource.result(),
+              boost::beast::http::status::service_unavailable);
+    EXPECT_EQ(resource.getHeaderValue("Retry-After"), "15");
+
+    crow::Response actionInfo;
+    populateAttestedWipeActionInfo(actionInfo, "bmc",
+                                   {.serviceUnavailable = true});
+    EXPECT_EQ(actionInfo.result(),
+              boost::beast::http::status::service_unavailable);
+    EXPECT_EQ(actionInfo.getHeaderValue("Retry-After"), "15");
 }
 
 class AttestedWipeProgressTest : public ::testing::Test
