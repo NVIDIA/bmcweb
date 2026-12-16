@@ -149,6 +149,7 @@ feature_options = [
     'redfish-aggregation',
     'redfish-aggregation-prefix-removal',
     'redfish-allow-deprecated-power-thermal',
+    'redfish-allow-east-west-control-patch',
     'redfish-allow-fw-inventory-patch',
     'redfish-allow-simple-update',
     'redfish-bmc-journal',

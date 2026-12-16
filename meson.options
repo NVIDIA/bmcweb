@@ -506,6 +506,15 @@ option(
                     components to be PATCHable''',
 )
 
+# BMCWEB_REDFISH_ALLOW_EAST_WEST_CONTROL_PATCH
+option(
+    'redfish-allow-east-west-control-patch',
+    type: 'feature',
+    value: 'enabled',
+    description: '''Enables the EastWestControlEnabled property on network
+                    adapter Settings to be PATCHable''',
+)
+
 # BMCWEB_REDFISH_ALLOW_SIMPLE_UPDATE
 option(
     'redfish-allow-simple-update',

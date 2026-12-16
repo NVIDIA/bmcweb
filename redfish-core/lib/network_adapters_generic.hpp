@@ -3140,6 +3140,16 @@ inline void handleNetworkAdapterSettingsPatch(
         return;
     }
 
+    if constexpr (!BMCWEB_REDFISH_ALLOW_EAST_WEST_CONTROL_PATCH)
+    {
+        if (eastWestControlEnabled)
+        {
+            messages::propertyNotWritable(asyncResp->res,
+                                          "EastWestControlEnabled");
+            return;
+        }
+    }
+
     if (!dpuOperationMode && !numberOfUpstreamSockets &&
         !eastWestControlEnabled && !pcieBifurcationLinkCount && !lldpTxMode &&
         !lldpRxMode && !lldpDcbxMode)
