@@ -180,4 +180,12 @@ inline void to_json(nlohmann::json& json, const LogEntryProperties& entry)
     }
 }
 
+/** @brief Mandatory LogEntry fields a dump entry has no D-Bus value for. */
+template <typename JsonObject>
+inline void setDumpEntrySchemaDefaults(JsonObject& entry)
+{
+    entry["Message"] = "";
+    entry["Severity"] = "OK";
+}
+
 } // namespace redfish::nvidia_log_entry

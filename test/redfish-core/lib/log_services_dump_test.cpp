@@ -8,8 +8,13 @@
 #include <boost/beast/http/status.hpp>
 #include <boost/system/errc.hpp>
 #include <boost/system/error_code.hpp>
+#include <nlohmann/json.hpp>
+#include <sdbusplus/message/native_types.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -64,6 +69,53 @@ TEST(LogServicesDumpClearTest, DumpTypeUnsupportedWhenPathAbsent)
         "/xyz/openbmc_project/dump/bmc", "/xyz/openbmc_project/dump/system"};
     EXPECT_FALSE(isDumpTypeSupported("FaultLog", subTreePaths));
     EXPECT_FALSE(isDumpTypeSupported("FaultLog", {}));
+}
+
+dbus::utility::ManagedObjectType makeCompletedSystemDump()
+{
+    dbus::utility::DBusInterfacesMap interfaces;
+    interfaces.emplace_back(
+        "xyz.openbmc_project.Common.Progress",
+        dbus::utility::DBusPropertiesMap{
+            {"Status",
+             std::string(
+                 "xyz.openbmc_project.Common.Progress.OperationStatus.Completed")}});
+    interfaces.emplace_back(
+        "xyz.openbmc_project.Dump.Entry",
+        dbus::utility::DBusPropertiesMap{{"Size", uint64_t{1024}}});
+
+    dbus::utility::ManagedObjectType managed;
+    managed.emplace_back(
+        sdbusplus::object_path("/xyz/openbmc_project/dump/system/entry/1"),
+        std::move(interfaces));
+    return managed;
+}
+
+TEST(SystemDumpEntryTest, EntryHasMessageAndSeverity)
+{
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    dump_utils::afterGetManagedObjectsDumpEntryById(
+        asyncResp, "1", "System", dump_utils::getDumpEntriesPath("System"),
+        boost::system::error_code{}, makeCompletedSystemDump());
+
+    const nlohmann::json& entry = asyncResp->res.jsonValue;
+    EXPECT_EQ(entry["Id"], "1");
+    EXPECT_EQ(entry["OEMDiagnosticDataType"], "System");
+    EXPECT_EQ(entry["Message"], "");
+    EXPECT_EQ(entry["Severity"], "OK");
+}
+
+TEST(SystemDumpEntryTest, CollectionMembersHaveMessageAndSeverity)
+{
+    auto asyncResp = std::make_shared<bmcweb::AsyncResp>();
+    dump_utils::afterGetManagedObjectsDumpEntryCollection(
+        asyncResp, dump_utils::getDumpEntriesPath("System"), "System",
+        boost::system::error_code{}, makeCompletedSystemDump());
+
+    const nlohmann::json& members = asyncResp->res.jsonValue["Members"];
+    ASSERT_EQ(members.size(), 1U);
+    EXPECT_EQ(members[0]["Message"], "");
+    EXPECT_EQ(members[0]["Severity"], "OK");
 }
 
 } // namespace

@@ -17,6 +17,7 @@
 #include "utils/etag_utils.hpp"
 #include "utils/json_utils.hpp"
 #include "utils/log_services_utils.hpp"
+#include "utils/nvidia_log_entry_utils.hpp"
 #include "utils/time_utils.hpp"
 
 #include <asm-generic/errno.h>
@@ -326,6 +327,9 @@ inline void afterGetManagedObjectsDumpEntryCollection(
         thisEntry["Name"] = dumpType + " Dump Entry";
         thisEntry["Created"] =
             redfish::time_utils::getDateTimeUintUs(timestampUs);
+        // NVIDIA code starts here
+        nvidia_log_entry::setDumpEntrySchemaDefaults(thisEntry);
+        // NVIDIA code ends here
 
         if (!originatorId.empty())
         {
@@ -427,6 +431,9 @@ inline void afterGetManagedObjectsDumpEntryById(
         asyncResp->res.jsonValue["Name"] = dumpType + " Dump Entry";
         asyncResp->res.jsonValue["Created"] =
             redfish::time_utils::getDateTimeUintUs(timestampUs);
+        // NVIDIA code starts here
+        nvidia_log_entry::setDumpEntrySchemaDefaults(asyncResp->res.jsonValue);
+        // NVIDIA code ends here
 
         if (!originatorId.empty())
         {
