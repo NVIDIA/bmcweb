@@ -7,6 +7,7 @@
 #include "error_messages.hpp"
 #include "http_response.hpp"
 #include "nvidia_attested_wipe.hpp"
+#include "nvidia_messages.hpp"
 #include "task.hpp"
 #include "task_messages.hpp"
 
@@ -58,6 +59,21 @@ TEST(AttestedWipeTest, ValidatesEmptyActionBody)
     EXPECT_TRUE(isEmptyActionBodyText(""));
     EXPECT_TRUE(isEmptyActionBodyText(" \n { } \t"));
     EXPECT_FALSE(isEmptyActionBodyText(R"({"Unexpected":true})"));
+}
+
+TEST(AttestedWipeTest, ProcessInProgressConflictUsesFactoryResetRegistry)
+{
+    crow::Response res;
+    messages::processInProgress(res);
+
+    EXPECT_EQ(res.result(), boost::beast::http::status::conflict);
+    EXPECT_EQ(res.jsonValue["error"]["code"],
+              "NvidiaFactoryReset.1.0.ProcessInProgress");
+    EXPECT_EQ(res.jsonValue["error"]["message"],
+              "The request was rejected because another operation is already "
+              "in progress.");
+    EXPECT_EQ(res.jsonValue["error"]["@Message.ExtendedInfo"][0]["MessageId"],
+              "NvidiaFactoryReset.1.0.ProcessInProgress");
 }
 
 TEST(AttestedWipeSupportTest, ReadsEachInterfaceFromFactoryResetManager)

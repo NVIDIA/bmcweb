@@ -28,7 +28,7 @@ TEST(NvidiaFactoryResetMessageRegistry, HeaderIdentity)
 
 TEST(NvidiaFactoryResetMessageRegistry, EntriesMatchContract)
 {
-    ASSERT_EQ(Reg::registry.size(), 4U);
+    ASSERT_EQ(Reg::registry.size(), 5U);
 
     const Message& failed =
         Reg::registry[static_cast<size_t>(Reg::Index::attestedWipeFailed)]
@@ -65,6 +65,21 @@ TEST(NvidiaFactoryResetMessageRegistry, EntriesMatchContract)
     EXPECT_STREQ(scheduled.messageSeverity, "Warning");
     EXPECT_EQ(scheduled.numberOfArgs, 1U);
     EXPECT_STREQ(scheduled.paramTypes[0], "string");
+
+    const Message& inProgress =
+        Reg::registry[static_cast<size_t>(Reg::Index::processInProgress)]
+            .second;
+    EXPECT_STREQ(
+        Reg::registry[static_cast<size_t>(Reg::Index::processInProgress)].first,
+        "ProcessInProgress");
+    EXPECT_STREQ(inProgress.message,
+                 "The request was rejected because another operation is "
+                 "already in progress.");
+    EXPECT_STREQ(inProgress.messageSeverity, "Warning");
+    EXPECT_EQ(inProgress.numberOfArgs, 0U);
+    EXPECT_STREQ(inProgress.resolution,
+                 "Wait for the current operation to complete, then retry the "
+                 "request.");
 }
 
 TEST(NvidiaFactoryResetMessageRegistry, LookupUsesRegistryPrefix)
@@ -74,6 +89,12 @@ TEST(NvidiaFactoryResetMessageRegistry, LookupUsesRegistryPrefix)
     ASSERT_NE(failed, nullptr);
     EXPECT_STREQ(failed->messageSeverity, "Critical");
     EXPECT_EQ(failed->numberOfArgs, 1U);
+
+    const Message* inProgress =
+        getMessage("NvidiaFactoryReset.1.0.ProcessInProgress");
+    ASSERT_NE(inProgress, nullptr);
+    EXPECT_STREQ(inProgress->messageSeverity, "Warning");
+    EXPECT_EQ(inProgress->numberOfArgs, 0U);
 }
 
 TEST(NvidiaFactoryResetMessageRegistry, GenericFormattingUsesDeclaredArguments)
@@ -103,6 +124,13 @@ TEST(NvidiaFactoryResetMessageRegistry, GenericFormattingUsesDeclaredArguments)
             .second;
     EXPECT_EQ(fillMessageArgs(holdArgs, scheduled.message),
               "Factory reset scheduled. Button held for 10 seconds.");
+
+    const Message& inProgress =
+        Reg::registry[static_cast<size_t>(Reg::Index::processInProgress)]
+            .second;
+    EXPECT_EQ(fillMessageArgs(noArgs, inProgress.message),
+              "The request was rejected because another operation is already "
+              "in progress.");
 }
 
 } // namespace

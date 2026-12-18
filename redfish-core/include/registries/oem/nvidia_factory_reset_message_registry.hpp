@@ -85,6 +85,16 @@ static constexpr std::array registry =
             },
             "None.",
         }},
+    MessageEntry{
+        "ProcessInProgress",
+        {
+            "Indicates that the request was rejected because another operation is already in progress.",
+            "The request was rejected because another operation is already in progress.",
+            "Warning",
+            0,
+            {},
+            "Wait for the current operation to complete, then retry the request.",
+        }},
 
 };
 
@@ -94,6 +104,7 @@ enum class Index
     attestedWipeSucceeded = 1,
     factoryResetIgnored = 2,
     factoryResetScheduled = 3,
+    processInProgress = 4,
 };
 }; // struct nvidia_factory_reset
 

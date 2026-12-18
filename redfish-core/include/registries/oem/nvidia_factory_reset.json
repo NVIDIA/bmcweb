@@ -40,6 +40,15 @@
             "ParamTypes": ["string"],
             "Resolution": "None.",
             "Severity": "Warning"
+        },
+        "ProcessInProgress": {
+            "Description": "Indicates that the request was rejected because another operation is already in progress.",
+            "Message": "The request was rejected because another operation is already in progress.",
+            "MessageSeverity": "Warning",
+            "NumberOfArgs": 0,
+            "ParamTypes": [],
+            "Resolution": "Wait for the current operation to complete, then retry the request.",
+            "Severity": "Warning"
         }
     },
     "Name": "NVIDIA Factory Reset Message Registry",

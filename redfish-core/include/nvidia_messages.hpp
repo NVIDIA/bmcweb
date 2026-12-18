@@ -19,6 +19,7 @@
 #include "error_message_utils.hpp"
 #include "error_messages.hpp"
 #include "registries/oem/nvidia_account_message_registry.hpp"
+#include "registries/oem/nvidia_factory_reset_message_registry.hpp"
 #include "registries/oem/nvidia_resource_event_message_registry.hpp"
 #include "registries/oem/nvidia_update_message_registry.hpp"
 #include "registries/openbmc_message_registry.hpp"
@@ -486,6 +487,25 @@ inline nlohmann::json serviceRestart(std::string_view arg1)
     return getLogFromRegistry(redfish::registries::Openbmc::header,
                               redfish::registries::Openbmc::registry, index,
                               args);
+}
+
+// A flow that holds FactoryResetManager's shared Progress object.
+// The message is NvidiaFactoryReset.ProcessInProgress.
+inline nlohmann::json processInProgress()
+{
+    constexpr std::array<std::string_view, 0> args{};
+    return getLogFromRegistry(
+        redfish::registries::NvidiaFactoryReset::header,
+        redfish::registries::NvidiaFactoryReset::registry,
+        static_cast<size_t>(
+            redfish::registries::NvidiaFactoryReset::Index::processInProgress),
+        args);
+}
+
+inline void processInProgress(crow::Response& res)
+{
+    res.result(boost::beast::http::status::conflict);
+    addMessageToErrorJson(res.jsonValue, processInProgress());
 }
 
 } // namespace redfish::messages

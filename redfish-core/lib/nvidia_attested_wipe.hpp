@@ -9,6 +9,7 @@
 #include "async_resp.hpp"
 #include "dbus_utility.hpp"
 #include "error_messages.hpp"
+#include "nvidia_messages.hpp"
 #include "query.hpp"
 #include "registries.hpp"
 #include "registries/privilege_registry.hpp"
@@ -293,7 +294,10 @@ inline void mapAttestedWipe(crow::Response& response,
     const std::string_view errorName(dbusError->name);
     if (errorName == "xyz.openbmc_project.Common.Error.Unavailable")
     {
-        messages::serviceTemporarilyUnavailable(response, "60");
+        // FactoryResetManager raises Unavailable only while an attested wipe
+        // or another factory-reset flow is in progress. That is a conflict
+        // with the current state.
+        messages::processInProgress(response);
         return;
     }
     if (errorName == "xyz.openbmc_project.Common.Error.NotAllowed")
