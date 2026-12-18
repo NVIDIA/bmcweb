@@ -130,7 +130,7 @@ struct QueryLimitHandler : FakeHandler
 };
 
 static void checkQueryLengthResponse(const std::string& encodedValue,
-                                    bool allowed, bool expectContinue)
+                                     bool allowed, bool expectContinue)
 {
     boost::asio::io_context io;
     ClockFake clock;
@@ -161,8 +161,8 @@ static void checkQueryLengthResponse(const std::string& encodedValue,
     std::string response(out.str());
     EXPECT_EQ(handler.called, allowed);
     EXPECT_EQ(handler.handleHeadersCalled, allowed);
-    ASSERT_TRUE(response.starts_with(allowed ? "HTTP/1.1 200 OK\r\n"
-                                             : "HTTP/1.1 400 Bad Request\r\n"));
+    ASSERT_TRUE(response.starts_with(
+        allowed ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 400 Bad Request\r\n"));
     EXPECT_NE(response.find("Content-Length: 0\r\n"), std::string::npos);
     EXPECT_TRUE(response.ends_with("\r\n\r\n"));
     EXPECT_EQ(response.find(encodedValue), std::string::npos);
