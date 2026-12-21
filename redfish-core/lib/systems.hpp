@@ -3793,9 +3793,6 @@ inline void handleComputerSystemSettingsGet(
     getBootProperties(asyncResp, 0, true);
     getUefiPropertySettingsHost(asyncResp);
     getAutomaticRetry(asyncResp, true);
-    asyncResp->res.jsonValue["Boot"]["BootOptions"]["@odata.id"] =
-        "/redfish/v1/Systems/" + std::string(BMCWEB_REDFISH_SYSTEM_URI_NAME) +
-        "/Settings/BootOptions";
 }
 
 // TODO: move to new file
