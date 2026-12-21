@@ -139,7 +139,8 @@ constexpr std::string_view secureBootEnable = "SecureBootEnable";
 constexpr std::string_view secureBootModeDbus = "SecureBootMode";
 constexpr std::string_view secureBootMode = "SecureBootMode";
 constexpr std::string_view secureCurrentBootDbus = "SecureCurrentBoot";
-constexpr std::string_view secureCurrentBoot = "SecureCurrentBoot";
+constexpr std::string_view secureBootCurrentBootDbus = "SecureBootCurrentBoot";
+constexpr std::string_view secureBootCurrentBoot = "SecureBootCurrentBoot";
 constexpr std::string_view resetBIOSSettingsDbus = "ResetBIOSSettings";
 constexpr std::string_view resetBIOSSettings = "ResetBIOSSettings";
 constexpr std::string_view biosPassowrdDbus = "BIOSPassword";
@@ -172,7 +173,8 @@ static const inline std::unordered_map<std::string_view, std::string_view>
         {secureBootModeDbus, secureBootMode},
         {resetBIOSSettingsDbus, resetBIOSSettings},
         {biosPassowrdDbus, biosPassword},
-        {secureCurrentBootDbus, secureCurrentBoot},
+        {secureCurrentBootDbus, secureBootCurrentBoot},
+        {secureBootCurrentBootDbus, secureBootCurrentBoot},
         {hostPowerStateDbus, hostPowerState}};
 
 inline std::string trim(const std::string& str)
