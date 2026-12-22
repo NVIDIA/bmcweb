@@ -165,6 +165,23 @@ class CommitImageAggregationContext :
 
   private:
     /**
+     * @param objectPaths D-Bus software object paths
+     *
+     * @return The firmware inventory URIs of objectPaths
+     */
+    static nlohmann::json firmwareInventoryUris(
+        const std::vector<std::string>& objectPaths)
+    {
+        nlohmann::json::array_t uris;
+        for (const auto& pathStr : objectPaths)
+        {
+            uris.emplace_back("/redfish/v1/UpdateService/FirmwareInventory/" +
+                              fs::path(pathStr).filename().string());
+        }
+        return uris;
+    }
+
+    /**
      * @brief Finalize the HTTP response after all operations complete
      *
      * Sets the appropriate HTTP status code and creates detailed
@@ -190,13 +207,9 @@ class CommitImageAggregationContext :
             }
         }
 
-        nlohmann::json& extendedInfo =
-            asyncResp->res.jsonValue["@Message.ExtendedInfo"];
-
-        if (extendedInfo.is_null())
-        {
-            extendedInfo = nlohmann::json::array();
-        }
+        const bool allFailed = successCount == 0 && failureCount > 0;
+        nlohmann::json& root = asyncResp->res.jsonValue;
+        size_t messageCount = 0;
 
         for (const auto& result : results)
         {
@@ -206,32 +219,29 @@ class CommitImageAggregationContext :
                 continue;
             }
 
-            // Build firmware inventory paths from the D-Bus object paths
-            std::vector<std::string> firmwareInventoryPaths;
-            firmwareInventoryPaths.reserve(result.objectPaths.size());
-            for (const auto& pathStr : result.objectPaths)
-            {
-                firmwareInventoryPaths.push_back(
-                    "/redfish/v1/UpdateService/FirmwareInventory/" +
-                    fs::path(pathStr).filename().string());
-            }
-
             nlohmann::json msg;
             msg["@odata.type"] = "#Message.v1_1_1.Message";
             msg["MessageId"] = result.messageId;
-            msg["Severity"] = result.severity;
+            msg["MessageSeverity"] = result.severity;
             msg["Message"] = result.message;
-            msg["MessageArgs"] = firmwareInventoryPaths;
+            msg["MessageArgs"] = firmwareInventoryUris(result.objectPaths);
             msg["Resolution"] = result.resolution;
 
-            extendedInfo.push_back(std::move(msg));
+            if (allFailed)
+            {
+                messages::addMessageToErrorJson(root, msg);
+            }
+            else
+            {
+                messages::addMessageToJsonRoot(root, msg);
+            }
+            messageCount++;
         }
 
         // Per DSP0266, only add Success when nothing else was reported.
-        if (successCount > 0 && extendedInfo.empty())
+        if (successCount > 0 && messageCount == 0)
         {
-            messages::addMessageToJsonRoot(asyncResp->res.jsonValue,
-                                           messages::success());
+            messages::addMessageToJsonRoot(root, messages::success());
         }
 
         if (failureCount == 0)
@@ -1179,6 +1189,53 @@ inline void collectImageCopySoftwarePaths(
 }
 
 /**
+ * @brief Report the ErrorCode of a rejected image copy to the aggregation
+ * context
+ *
+ * @param ctx Aggregation context of the CommitImage request
+ * @param chassisName Name of the chassis implementing com.nvidia.ImageCopy
+ * @param objectPaths The software object paths of the rejected copy
+ * @param errorCode The error code string from ImageCopy interface
+ *
+ * @return None.
+ */
+inline void reportImageCopyErrorCode(
+    const std::shared_ptr<CommitImageAggregationContext>& ctx,
+    const std::string& chassisName, const std::vector<std::string>& objectPaths,
+    const std::string& errorCode)
+{
+    bool alreadyCompleted =
+        errorCode.find("ImageCopyCompleted") != std::string::npos;
+
+    if (alreadyCompleted)
+    {
+        BMCWEB_LOG_INFO(
+            "CommitImage: image copy already completed for chassis {} object paths {}: {}",
+            chassisName, join(objectPaths, ", "), errorCode);
+    }
+    else
+    {
+        BMCWEB_LOG_ERROR(
+            "CommitImage: ErrorCode for chassis {} object paths {}: {}",
+            chassisName, join(objectPaths, ", "), errorCode);
+    }
+
+    // Map error code to user-friendly message using centralized
+    // error message registry
+    nlohmann::json errorMsg = redfish::imageCopyError(objectPaths, errorCode);
+
+    // Extract message details from the error JSON
+    std::string messageId =
+        errorMsg.value("MessageId", "Base.1.16.0.GeneralError");
+    std::string message = errorMsg.value("Message", "Operation failed");
+    std::string severity = errorMsg.value("MessageSeverity", "Critical");
+    std::string resolution = errorMsg.value("Resolution", "None.");
+
+    ctx->reportResult(objectPaths, alreadyCompleted, messageId, severity,
+                      message, resolution);
+}
+
+/**
  * @brief Helper class to monitor ImageCopyRequestStatus property changes
  *
  * This class sets up a D-Bus property change match to monitor the
@@ -1423,40 +1480,8 @@ class ImageCopyStatusMonitor :
                     return;
                 }
 
-                bool alreadyCompleted =
-                    errorCode.find("ImageCopyCompleted") != std::string::npos;
-
-                if (alreadyCompleted)
-                {
-                    BMCWEB_LOG_INFO(
-                        "CommitImage: image copy already completed for chassis {} object paths {}: {}",
-                        self->chassisName, join(self->objectPaths, ", "),
-                        errorCode);
-                }
-                else
-                {
-                    BMCWEB_LOG_ERROR(
-                        "CommitImage: ErrorCode for chassis {} object paths {}: {}",
-                        self->chassisName, join(self->objectPaths, ", "),
-                        errorCode);
-                }
-
-                // Map error code to user-friendly message using centralized
-                // error message registry
-                nlohmann::json errorMsg =
-                    redfish::imageCopyError(self->objectPaths, errorCode);
-
-                // Extract message details from the error JSON
-                std::string messageId =
-                    errorMsg.value("MessageId", "Base.1.16.0.GeneralError");
-                std::string message =
-                    errorMsg.value("Message", "Operation failed");
-                std::string severity =
-                    errorMsg.value("MessageSeverity", "Critical");
-                std::string resolution = errorMsg.value("Resolution", "None.");
-
-                ctx->reportResult(self->objectPaths, alreadyCompleted,
-                                  messageId, severity, message, resolution);
+                reportImageCopyErrorCode(ctx, self->chassisName,
+                                         self->objectPaths, errorCode);
             });
     }
 

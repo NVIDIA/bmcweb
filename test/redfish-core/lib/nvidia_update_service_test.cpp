@@ -8,7 +8,9 @@
 #include "commit_image.hpp"
 #include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
+#include "error_messages.hpp"
 #include "nvidia_update_service.hpp"
+#include "update_messages.hpp"
 #include "utils/redfish_response_utils.hpp"
 
 #include <asm-generic/errno.h>
@@ -153,6 +155,153 @@ TEST(CommitImageInfoFromImageCopy, ListsEachFirmwareOnce)
               nlohmann::json::array(
                   {"/redfish/v1/UpdateService/FirmwareInventory/fw_a",
                    "/redfish/v1/UpdateService/FirmwareInventory/fw_b"}));
+}
+
+class CommitImageRejectionTest : public ::testing::Test
+{
+  protected:
+    static constexpr const char* updateInProgress =
+        "com.nvidia.ImageCopy.ErrorCode.UpdateInProgress";
+    static constexpr const char* imageCopyInProgress =
+        "com.nvidia.ImageCopy.ErrorCode.ImageCopyInProgress";
+
+    static void reject(
+        const std::shared_ptr<CommitImageAggregationContext>& ctx,
+        const std::string& chassis, const std::string& errorCode)
+    {
+        reportImageCopyErrorCode(ctx, chassis,
+                                 {"/xyz/openbmc_project/software/" + chassis},
+                                 errorCode);
+    }
+
+    std::shared_ptr<bmcweb::AsyncResp> asyncResp =
+        std::make_shared<bmcweb::AsyncResp>();
+};
+
+TEST_F(CommitImageRejectionTest, RejectionIsReportedInErrorObject)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 1);
+        reject(ctx, "HGX_FW_BMC_0", updateInProgress);
+    }
+
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
+    const nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_FALSE(json.contains("@Message.ExtendedInfo"));
+    nlohmann::json expected = messages::updateInProgress();
+    expected["MessageSeverity"] = "Critical";
+    expected["MessageArgs"] = nlohmann::json::array(
+        {"/redfish/v1/UpdateService/FirmwareInventory/HGX_FW_BMC_0"});
+    expected["Resolution"] = "Wait for the current firmware update to "
+                             "complete before initiating a new image copy "
+                             "operation.";
+    EXPECT_EQ(json["error"]["code"], expected["MessageId"]);
+    EXPECT_EQ(json["error"]["message"], expected["Message"]);
+    EXPECT_EQ(json["error"]["@Message.ExtendedInfo"],
+              nlohmann::json::array({expected}));
+}
+
+TEST_F(CommitImageRejectionTest, EveryRejectionIsListedInErrorObject)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 2);
+        reject(ctx, "HGX_FW_BMC_0", updateInProgress);
+        reject(ctx, "HGX_FW_CPLD_0", imageCopyInProgress);
+    }
+
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
+    const nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_FALSE(json.contains("@Message.ExtendedInfo"));
+    const nlohmann::json& info = json["error"]["@Message.ExtendedInfo"];
+    ASSERT_EQ(info.size(), 2U);
+    EXPECT_EQ(info[0]["MessageId"], messages::updateInProgress()["MessageId"]);
+    EXPECT_EQ(info[1]["MessageSeverity"], "Critical");
+    EXPECT_FALSE(info[1].contains("Severity"));
+    EXPECT_EQ(info[0]["MessageArgs"],
+              nlohmann::json::array(
+                  {"/redfish/v1/UpdateService/FirmwareInventory/"
+                   "HGX_FW_BMC_0"}));
+    EXPECT_EQ(info[1]["MessageArgs"],
+              nlohmann::json::array(
+                  {"/redfish/v1/UpdateService/FirmwareInventory/"
+                   "HGX_FW_CPLD_0"}));
+}
+
+TEST_F(CommitImageRejectionTest, FailureWithoutErrorCodeNamesTheFirmware)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 1);
+        ctx->reportResult({"/xyz/openbmc_project/software/HGX_FW_BMC_0"}, false,
+                          "Base.1.16.0.GeneralError", "Critical",
+                          "No image copy provider was found.");
+    }
+
+    EXPECT_EQ(asyncResp->res.result(),
+              boost::beast::http::status::internal_server_error);
+    const nlohmann::json& info =
+        asyncResp->res.jsonValue["error"]["@Message.ExtendedInfo"];
+    ASSERT_EQ(info.size(), 1U);
+    EXPECT_EQ(info[0]["MessageSeverity"], "Critical");
+    EXPECT_EQ(info[0]["MessageArgs"],
+              nlohmann::json::array(
+                  {"/redfish/v1/UpdateService/FirmwareInventory/"
+                   "HGX_FW_BMC_0"}));
+}
+
+TEST_F(CommitImageRejectionTest, RejectionWithSuccessStaysOk)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 2);
+        ctx->reportResult({"/xyz/openbmc_project/software/HGX_FW_CPLD_0"},
+                          true);
+        reject(ctx, "HGX_FW_BMC_0", updateInProgress);
+    }
+
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+    const nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_FALSE(json.contains("error"));
+    const nlohmann::json& info = json["@Message.ExtendedInfo"];
+    ASSERT_EQ(info.size(), 1U);
+    EXPECT_EQ(info[0]["MessageId"], messages::updateInProgress()["MessageId"]);
+    EXPECT_EQ(info[0]["MessageSeverity"], "Critical");
+    EXPECT_FALSE(info[0].contains("Severity"));
+}
+
+TEST_F(CommitImageRejectionTest, AlreadyCompletedCopyStaysOk)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 1);
+        reject(ctx, "HGX_FW_BMC_0",
+               "com.nvidia.ImageCopy.ErrorCode.ImageCopyCompleted");
+    }
+
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+    const nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_FALSE(json.contains("error"));
+    ASSERT_EQ(json["@Message.ExtendedInfo"].size(), 1U);
+}
+
+TEST_F(CommitImageRejectionTest, SuccessWithoutMessageReportsSuccess)
+{
+    {
+        auto ctx =
+            std::make_shared<CommitImageAggregationContext>(asyncResp, 1);
+        ctx->reportResult({"/xyz/openbmc_project/software/HGX_FW_BMC_0"}, true);
+    }
+
+    EXPECT_EQ(asyncResp->res.result(), boost::beast::http::status::ok);
+    const nlohmann::json& json = asyncResp->res.jsonValue;
+    EXPECT_FALSE(json.contains("error"));
+    ASSERT_EQ(json["@Message.ExtendedInfo"].size(), 1U);
+    EXPECT_EQ(json["@Message.ExtendedInfo"][0]["MessageId"],
+              messages::success()["MessageId"]);
 }
 
 TEST(CommitImageAdvertise, LoadedAllowListAdvertisesWithoutDiscovery)
