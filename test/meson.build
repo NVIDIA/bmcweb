@@ -60,6 +60,7 @@ srcfiles_unittest = files(
     'redfish-core/include/utils/sensor_utils_test.cpp',
     'redfish-core/include/utils/stl_utils_test.cpp',
     'redfish-core/include/utils/time_utils_test.cpp',
+    'redfish-core/include/utils/truststore_utils_test.cpp',
     'redfish-core/lib/account_service_test.cpp',
     'redfish-core/lib/chassis_test.cpp',
     'redfish-core/lib/component_integrity_test.cpp',
